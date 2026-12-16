@@ -20,6 +20,7 @@ import {
 import type { PetItem, SiteConfig, TradeRequest } from '../../types';
 import { DISCORD_INVITE_URL, formatGems } from '../../data/mockData';
 import { fetchDiscordConfigStatus, type DiscordConfigStatus } from '../../lib/discordOAuth';
+import { lookupRobloxAccount } from '../../lib/robloxAuth';
 import { AvatarImage, GemIcon, PetThumbnail } from '../Icons';
 import { ModalShell } from './ModalShell';
 
@@ -94,15 +95,10 @@ export function DepositModal({
       .catch(() => {});
 
     if (siteConfig.holderRobloxUsername) {
-      fetch('/api/roblox/lookup', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: siteConfig.holderRobloxUsername }),
-      })
-        .then((r) => r.json())
-        .then((data) => {
-          if (active && typeof data?.user?.avatarUrl === 'string') {
-            setHolderAvatarUrl(data.user.avatarUrl);
+      lookupRobloxAccount(siteConfig.holderRobloxUsername)
+        .then((result) => {
+          if (active && result.ok && typeof result.data.user.avatarUrl === 'string') {
+            setHolderAvatarUrl(result.data.user.avatarUrl);
           }
         })
         .catch(() => {});

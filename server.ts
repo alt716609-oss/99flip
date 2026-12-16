@@ -132,6 +132,21 @@ interface Ps99RapPet {
 
 const verificationChallenges = new Map<number, ChallengeRecord>();
 const avatarCache = new Map<number, { url: string; cachedAt: number }>();
+const lookupCache = new Map<
+  string,
+  {
+    user: {
+      id: number;
+      name: string;
+      displayName: string;
+      hasVerifiedBadge: boolean;
+      created: string | null;
+      isBanned: boolean;
+      avatarUrl: string | null;
+    };
+    cachedAt: number;
+  }
+>();
 const imageCache = new Map<string, { buffer: Buffer; contentType: string; cachedAt: number }>();
 let rapCache: { pets: Ps99RapPet[]; updatedAt: number; source: 'biggames' | 'fallback' } | null = null;
 
@@ -358,7 +373,10 @@ app.get('/api/roblox/config-status', (_req, res) => {
 // 4. Lookup Roblox User by Username
 app.post('/api/roblox/lookup', async (req, res) => {
   try {
-    const rawUsername = typeof req.body?.username === 'string' ? req.body.username.trim() : '';
+    const rawUsername =
+      typeof req.body?.username === 'string'
+        ? req.body.username.trim().replace(/^@+/, '')
+        : '';
     if (!/^[a-zA-Z0-9_]{3,20}$/.test(rawUsername)) {
       res.status(400).json({
         error: 'Please enter a valid Roblox username (3–20 letters, numbers, or underscores).',
@@ -366,29 +384,112 @@ app.post('/api/roblox/lookup', async (req, res) => {
       return;
     }
 
-    const lookupRes = await fetchJsonWithTimeout('https://users.roblox.com/v1/usernames/users', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        usernames: [rawUsername],
-        excludeBannedUsers: false,
-      }),
-    });
+    const cacheKey = rawUsername.toLowerCase();
+    const cachedLookup = lookupCache.get(cacheKey);
+    if (cachedLookup && Date.now() - cachedLookup.cachedAt < 1000 * 60 * 5) {
+      const code = generateChallengeCode();
+      verificationChallenges.set(cachedLookup.user.id, {
+        userId: cachedLookup.user.id,
+        username: cachedLookup.user.name,
+        displayName: cachedLookup.user.displayName,
+        avatarUrl: cachedLookup.user.avatarUrl || '',
+        code,
+        createdAt: Date.now(),
+      });
+      res.json({
+        user: cachedLookup.user,
+        challengeCode: code,
+      });
+      return;
+    }
 
-    if (!lookupRes.ok || !Array.isArray(lookupRes.data?.data) || lookupRes.data.data.length === 0) {
+    let matched: {
+      id: number;
+      name: string;
+      displayName?: string;
+      hasVerifiedBadge?: boolean;
+    } | null = null;
+    let upstreamStatus = 0;
+
+    try {
+      const lookupRes = await fetchJsonWithTimeout('https://users.roblox.com/v1/usernames/users', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          usernames: [rawUsername],
+          excludeBannedUsers: false,
+        }),
+      });
+      upstreamStatus = lookupRes.status;
+      if (lookupRes.ok && Array.isArray(lookupRes.data?.data) && lookupRes.data.data.length > 0) {
+        matched = lookupRes.data.data[0];
+      }
+    } catch {
+      upstreamStatus = 0;
+    }
+
+    // Fallback to Users Search endpoint if POST /usernames/users was rate-limited or failed
+    if (!matched && (upstreamStatus === 0 || upstreamStatus === 429 || upstreamStatus >= 500)) {
+      try {
+        const searchRes = await fetchJsonWithTimeout(
+          `https://users.roblox.com/v1/users/search?keyword=${encodeURIComponent(rawUsername)}&limit=10`
+        );
+        upstreamStatus = searchRes.status || upstreamStatus;
+        if (searchRes.ok && Array.isArray(searchRes.data?.data)) {
+          const exact = searchRes.data.data.find(
+            (u: any) => typeof u?.name === 'string' && u.name.toLowerCase() === cacheKey
+          );
+          if (exact) {
+            matched = exact;
+          }
+        }
+      } catch {
+        // Keep upstreamStatus as-is
+      }
+    }
+
+    if (!matched) {
+      if (upstreamStatus === 0 || upstreamStatus === 429 || upstreamStatus >= 500) {
+        // Avoid 502/503/504 because reverse proxies intercept them with HTML pages
+        res.status(500).json({
+          error:
+            upstreamStatus === 429
+              ? 'Roblox API is temporarily rate-limited. Please wait a few seconds and try again.'
+              : 'Unable to reach Roblox Users API right now. Please try again in a few seconds.',
+        });
+        return;
+      }
       res.status(404).json({
         error: `Roblox user "${rawUsername}" was not found.`,
       });
       return;
     }
 
-    const matched = lookupRes.data.data[0];
     const userId = Number(matched.id);
 
-    const [profileRes, avatarUrl] = await Promise.all([
+    const [profileOutcome, avatarOutcome] = await Promise.allSettled([
       fetchJsonWithTimeout(`https://users.roblox.com/v1/users/${userId}`),
       getRobloxAvatarUrl(userId),
     ]);
+
+    const profileRes = profileOutcome.status === 'fulfilled' ? profileOutcome.value : null;
+    const avatarUrl = avatarOutcome.status === 'fulfilled' ? avatarOutcome.value : null;
+
+    const userPayload = {
+      id: userId,
+      name: matched.name,
+      displayName: matched.displayName || matched.name,
+      hasVerifiedBadge: Boolean(matched.hasVerifiedBadge),
+      created: profileRes?.data?.created || null,
+      isBanned: Boolean(profileRes?.data?.isBanned),
+      avatarUrl,
+    };
+
+    if (lookupCache.size > 500) {
+      const oldestKey = lookupCache.keys().next().value;
+      if (oldestKey) lookupCache.delete(oldestKey);
+    }
+    lookupCache.set(cacheKey, { user: userPayload, cachedAt: Date.now() });
 
     const code = generateChallengeCode();
     verificationChallenges.set(userId, {
@@ -401,19 +502,12 @@ app.post('/api/roblox/lookup', async (req, res) => {
     });
 
     res.json({
-      user: {
-        id: userId,
-        name: matched.name,
-        displayName: matched.displayName || matched.name,
-        hasVerifiedBadge: Boolean(matched.hasVerifiedBadge),
-        created: profileRes.data?.created || null,
-        isBanned: Boolean(profileRes.data?.isBanned),
-        avatarUrl,
-      },
+      user: userPayload,
       challengeCode: code,
     });
   } catch {
-    res.status(502).json({
+    // Avoid 502/503/504 because reverse proxies intercept them with HTML pages
+    res.status(500).json({
       error: 'Unable to reach Roblox Users API right now. Please try again.',
     });
   }
@@ -627,7 +721,8 @@ app.post('/api/roblox/verify-bio', async (req, res) => {
       diagnostics,
     });
   } catch {
-    res.status(502).json({
+    // Avoid 502/503/504 because reverse proxies intercept them with HTML pages
+    res.status(500).json({
       verified: false,
       error: 'Failed to verify Roblox bio due to an upstream API error.',
     });

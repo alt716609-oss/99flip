@@ -17,7 +17,12 @@ import {
 } from 'lucide-react';
 import { DISCORD_INVITE_URL } from '../../data/mockData';
 import { fetchDiscordConfigStatus, type DiscordConfigStatus } from '../../lib/discordOAuth';
-import { setRobloxSessionToken, type RobloxSessionPayload } from '../../lib/robloxAuth';
+import {
+  lookupRobloxAccount,
+  setRobloxSessionToken,
+  verifyRobloxBioRequest,
+  type RobloxSessionPayload,
+} from '../../lib/robloxAuth';
 import { playClick } from '../../lib/soundFx';
 import { AvatarImage } from '../Icons';
 import { ModalShell } from './ModalShell';
@@ -185,20 +190,13 @@ export function AuthModal({
     setDiagnostics([]);
     setLoadingLookup(true);
     try {
-      const res = await fetch('/api/roblox/lookup', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: usernameInput.trim() }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.error || 'Could not find Roblox user.');
+      const result = await lookupRobloxAccount(usernameInput);
+      if (result.ok === false) {
+        setError(result.error);
         return;
       }
-      setLookedUp(data.user);
-      setChallengeCode(data.challengeCode);
-    } catch {
-      setError('Network error while looking up Roblox account.');
+      setLookedUp(result.data.user);
+      setChallengeCode(result.data.challengeCode);
     } finally {
       setLoadingLookup(false);
     }
@@ -212,17 +210,16 @@ export function AuthModal({
     setBioHiddenNotice(null);
     const isDirectSignIn = !isSignedIn;
     try {
-      const res = await fetch('/api/roblox/verify-bio', {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          userId: lookedUp.id,
-          challengeCode,
-          signIn: isDirectSignIn,
-        }),
+      const result = await verifyRobloxBioRequest({
+        userId: lookedUp.id,
+        challengeCode,
+        signIn: isDirectSignIn,
       });
-      const data = await res.json();
+      if (result.ok === false) {
+        setError(result.error);
+        return;
+      }
+      const data = result.data;
       if (Array.isArray(data.diagnostics)) {
         setDiagnostics(data.diagnostics);
       }

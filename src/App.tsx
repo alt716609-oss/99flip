@@ -24,6 +24,8 @@ import type {
   ChatMessage,
   CoinSide,
   CoinflipGame,
+  DiceColor,
+  DiceDuelMode,
   DiceRoom,
   JackpotEntry,
   JackpotRound,
@@ -31,6 +33,8 @@ import type {
   NotificationItem,
   PetItem,
   SiteConfig,
+  TaxTreasuryHistoryItem,
+  TaxTreasuryState,
   TradeRequest,
   TransactionRecord,
   UserProfile,
@@ -62,11 +66,10 @@ import {
 } from './lib/robloxAuth';
 import { computeMergedFirestorePatch } from './lib/progressMerge';
 import {
-  DEFAULT_PRACTICE_GEMS,
-  loadPracticeBank,
-  savePracticeBank,
-  settlePracticeMatch,
-  type PracticeBankState,
+  computePvpTaxSplit,
+  pickWeightedJackpotWinner,
+  rollClassicDuelRound,
+  rollColorDuelRound,
 } from './lib/arenaMath';
 import { isSfxMuted, playClick, playSuccessChime, setSfxMuted } from './lib/soundFx';
 import { AmbientBackdrop } from './components/AmbientBackdrop';
@@ -125,11 +128,21 @@ function isPermissionDeniedError(err: unknown): boolean {
 
 type WagerModalState =
   | null
-  | { mode: 'create-duel' }
+  | { mode: 'create-duel'; duelMode?: DiceDuelMode }
   | { mode: 'join-duel'; room: DiceRoom }
   | { mode: 'create-coinflip' }
   | { mode: 'join-coinflip'; game: CoinflipGame }
   | { mode: 'join-jackpot' };
+
+const DEFAULT_TAX_TREASURY: TaxTreasuryState = {
+  gems: 0,
+  pets: [],
+  totalTaxGemsCollected: 0,
+  totalTaxPetsCollected: 0,
+  giveawaysCount: 0,
+  eventsCreated: 0,
+  history: [],
+};
 
 const JACKPOT_COLORS = [
   '#f43f5e',
@@ -188,27 +201,8 @@ export default function App() {
   const [discordTickets, setDiscordTickets] = useState<TradeRequest[]>([]);
   const [celebrationTrigger, setCelebrationTrigger] = useState(0);
   const [sfxMuted, setSfxMutedState] = useState<boolean>(() => isSfxMuted());
-  const [practiceBank, setPracticeBank] = useState<PracticeBankState>(() =>
-    typeof window !== 'undefined' ? loadPracticeBank(window.localStorage) : loadPracticeBank(null)
-  );
-
-  const handleSettlePractice = (wager: number, payout: number) => {
-    setPracticeBank((prev) => {
-      const next = settlePracticeMatch(prev, wager, payout);
-      if (typeof window !== 'undefined') savePracticeBank(next, window.localStorage);
-      return next;
-    });
-  };
-
-  const handleRefillPractice = () => {
-    setPracticeBank((prev) => {
-      const next: PracticeBankState = { ...prev, gems: prev.gems + DEFAULT_PRACTICE_GEMS };
-      if (typeof window !== 'undefined') savePracticeBank(next, window.localStorage);
-      return next;
-    });
-    playSuccessChime();
-    notify('Practice Gems Refilled', `Added +${formatGems(DEFAULT_PRACTICE_GEMS)} Practice Gems.`);
-  };
+  const [taxTreasury, setTaxTreasury] = useState<TaxTreasuryState>(DEFAULT_TAX_TREASURY);
+  const [unclaimedTaxDropIds, setUnclaimedTaxDropIds] = useState<string[]>([]);
 
   const triggerCelebration = () => setCelebrationTrigger((c) => c + 1);
   const handleToggleSfx = () => setSfxMutedState(setSfxMuted(!sfxMuted));
@@ -217,6 +211,7 @@ export default function App() {
   const settledCoinflipIdsRef = useRef<Set<string>>(new Set());
   const settledJackpotIdsRef = useRef<Set<string>>(new Set());
   const settledDiscordTradeIdsRef = useRef<Set<string>>(new Set());
+  const claimedTaxDropIdsRef = useRef<Set<string>>(new Set());
 
   const isOwner = useMemo(
     () => isOwnerUser(user?.robloxUsername, fbUser?.email, user?.rank),
@@ -642,6 +637,7 @@ export default function App() {
             id: docSnap.id,
             createdByUid: String(d.createdByUid || ''),
             status: d.status || 'waiting',
+            mode: d.mode === 'color' ? 'color' : 'classic',
             firstTo: Number(d.firstTo || 3),
             leftScore: Number(d.leftScore || 0),
             rightScore: Number(d.rightScore || 0),
@@ -960,11 +956,105 @@ export default function App() {
       (err) => handleFirestoreError(err, OperationType.LIST, 'users/all')
     );
 
+    const unsubTaxTreasury = onSnapshot(
+      doc(db, 'taxTreasury', 'main'),
+      (snap) => {
+        if (!snap.exists()) {
+          setTaxTreasury(DEFAULT_TAX_TREASURY);
+          return;
+        }
+        const d = snap.data();
+        setTaxTreasury({
+          gems: Math.max(0, Math.round(Number(d.gems) || 0)),
+          pets: Array.isArray(d.pets) ? d.pets : [],
+          totalTaxGemsCollected: Math.max(0, Math.round(Number(d.totalTaxGemsCollected) || 0)),
+          totalTaxPetsCollected: Math.max(0, Math.round(Number(d.totalTaxPetsCollected) || 0)),
+          giveawaysCount: Math.max(0, Math.round(Number(d.giveawaysCount) || 0)),
+          eventsCreated: Math.max(0, Math.round(Number(d.eventsCreated) || 0)),
+          history: Array.isArray(d.history) ? d.history : [],
+        });
+      },
+      (err) => handleFirestoreError(err, OperationType.GET, 'taxTreasury/main')
+    );
+
+    const unclaimedTaxQ = query(
+      collection(db, 'taxDrops'),
+      where('claimed', '==', false),
+      limit(30)
+    );
+    const unsubTaxDrops = onSnapshot(
+      unclaimedTaxQ,
+      (snap) => {
+        setUnclaimedTaxDropIds(snap.docs.map((d) => d.id));
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'taxDrops')
+    );
+
     return () => {
       unsubAllTrades();
       unsubAllUsers();
+      unsubTaxTreasury();
+      unsubTaxDrops();
     };
   }, [fbUser, isOwner]);
+
+  // Auto-reconcile unclaimed 5% PvP tax drops into the Owner-only Tax Inventory
+  useEffect(() => {
+    if (!fbUser || !isOwner || unclaimedTaxDropIds.length === 0) return;
+
+    for (const dropId of unclaimedTaxDropIds) {
+      if (claimedTaxDropIdsRef.current.has(dropId)) continue;
+      claimedTaxDropIdsRef.current.add(dropId);
+
+      (async () => {
+        try {
+          await runTransaction(db, async (tx) => {
+            const dropRef = doc(db, 'taxDrops', dropId);
+            const treasuryRef = doc(db, 'taxTreasury', 'main');
+            const [dropSnap, treasurySnap] = await Promise.all([
+              tx.get(dropRef),
+              tx.get(treasuryRef),
+            ]);
+            if (!dropSnap.exists()) return;
+            const dd = dropSnap.data();
+            if (dd.claimed) return;
+
+            const td = treasurySnap.exists() ? treasurySnap.data() : {};
+            const curGems = Math.max(0, Math.round(Number(td.gems) || 0));
+            const curPets: PetItem[] = Array.isArray(td.pets) ? td.pets : [];
+            const curTotalGems = Math.max(0, Math.round(Number(td.totalTaxGemsCollected) || 0));
+            const curTotalPets = Math.max(0, Math.round(Number(td.totalTaxPetsCollected) || 0));
+
+            const addGems = Math.max(0, Math.round(Number(dd.taxGems) || 0));
+            const rawPets: PetItem[] = Array.isArray(dd.taxPets) ? dd.taxPets : [];
+            const addPets = rawPets.map((p, idx) =>
+              sanitizePetForFirestore({
+                ...p,
+                id: `${p.id}-inv-${Date.now()}-${idx}`,
+              })
+            );
+
+            tx.set(treasuryRef, {
+              id: 'main',
+              gems: curGems + addGems,
+              pets: [...addPets, ...curPets].slice(0, 100),
+              totalTaxGemsCollected: curTotalGems + addGems,
+              totalTaxPetsCollected: curTotalPets + addPets.length,
+              giveawaysCount: Math.max(0, Math.round(Number(td.giveawaysCount) || 0)),
+              eventsCreated: Math.max(0, Math.round(Number(td.eventsCreated) || 0)),
+              history: Array.isArray(td.history) ? td.history.slice(0, 20) : [],
+              updatedAt: serverTimestamp(),
+            });
+
+            tx.update(dropRef, { claimed: true });
+          });
+        } catch (err) {
+          claimedTaxDropIdsRef.current.delete(dropId);
+          console.error('Tax drop reconciliation error:', err);
+        }
+      })();
+    }
+  }, [unclaimedTaxDropIds, fbUser, isOwner]);
 
   // Keep Firebase profile synced with Discord OAuth & Roblox Bio sessions, merging pre-existing progress safely
   useEffect(() => {
@@ -1331,7 +1421,7 @@ export default function App() {
       .catch(() => {});
   }, [user?.robloxId, rooms, coinflips, jackpots, chatMessages, leaderboard, avatars]);
 
-  // Settle completed Dice Duels atomically per user once
+  // Settle completed Dice Duels atomically per user once (5% PvP tax → Owner Tax Inventory)
   useEffect(() => {
     if (!user || !fbUser) return;
     for (const room of rooms) {
@@ -1343,6 +1433,7 @@ export default function App() {
 
       settledRoomIdsRef.current.add(room.id);
       const txId = `tx_${user.uid}_duel_${room.id}`.slice(0, 128);
+      const taxDropId = `tax_duel_${room.id}`.slice(0, 128);
 
       (async () => {
         try {
@@ -1369,6 +1460,11 @@ export default function App() {
             ? room.rightPlayer?.gemAmount ?? (oppPets.length === 0 ? oppWager : 0)
             : room.leftPlayer.gemAmount ?? (oppPets.length === 0 ? oppWager : 0);
 
+          const totalGemPot = Math.max(0, Math.round(myGemBet + oppGemBet));
+          const allPetPot = [...myPets, ...oppPets];
+          const split = computePvpTaxSplit(totalGemPot, allPetPot);
+          const netWinAfterTax = Math.max(0, oppWager - split.taxValue);
+
           await runTransaction(db, async (tx) => {
             const uRef = doc(db, 'users', user.uid);
             const uSnap = await tx.get(uRef);
@@ -1387,7 +1483,7 @@ export default function App() {
             let nextGems = curGems;
             let nextInv = [...curInv];
             if (userWon) {
-              const wonPets = [...myPets, ...oppPets].map((p, idx) =>
+              const wonPets = split.winnerPets.map((p, idx) =>
                 sanitizePetForFirestore({
                   ...p,
                   id: `${p.id}-win-${Date.now()}-${idx}`,
@@ -1396,10 +1492,10 @@ export default function App() {
               if (wonPets.length > 0) {
                 nextInv = [...wonPets, ...nextInv].slice(0, 100);
               }
-              nextGems += Math.round(myGemBet + oppGemBet);
+              nextGems += split.winnerGems;
             }
 
-            const deltaNet = userWon ? oppWager : -myWager;
+            const deltaNet = userWon ? netWinAfterTax : -myWager;
             const nextWagered = curWagered + myWager;
 
             tx.update(uRef, {
@@ -1407,7 +1503,7 @@ export default function App() {
               inventory: nextInv,
               totalWagered: Math.round(nextWagered),
               netProfit: Math.round(curNet + deltaNet),
-              biggestWin: userWon ? Math.max(curBest, oppWager) : curBest,
+              biggestWin: userWon ? Math.max(curBest, netWinAfterTax) : curBest,
               played: curPlayed + 1,
               won: userWon ? curWon + 1 : curWon,
               lost: userWon ? curLost : curLost + 1,
@@ -1417,7 +1513,9 @@ export default function App() {
             tx.set(txRef, {
               uid: user.uid,
               type: userWon ? 'duel_win' : 'duel_loss',
-              description: `Dice Duel ${userWon ? 'Win' : 'Loss'} (${formatGems(myWager)})`,
+              description: `Dice Duel ${userWon ? 'Win' : 'Loss'} (${formatGems(myWager)}${
+                userWon && split.taxValue > 0 ? ' · 5% Tax' : ''
+              })`,
               amount: Math.round(deltaNet),
               status: 'Confirmed',
               createdAt: serverTimestamp(),
@@ -1433,6 +1531,27 @@ export default function App() {
               updatedAt: serverTimestamp(),
             });
           });
+
+          if (userWon && split.taxValue > 0) {
+            await setDoc(doc(db, 'taxDrops', taxDropId), {
+              id: taxDropId,
+              matchType: 'duel',
+              matchId: room.id,
+              reportedByUid: user.uid,
+              winnerUid: user.uid,
+              winnerUsername: user.username.slice(0, 32),
+              potValue: Math.round(split.totalPotValue),
+              taxGems: Math.round(split.taxGems),
+              taxPets: split.taxPets.map((p, idx) =>
+                sanitizePetForFirestore({
+                  ...p,
+                  id: `${p.id}-tax-${Date.now()}-${idx}`,
+                })
+              ),
+              claimed: false,
+              createdAt: serverTimestamp(),
+            }).catch(() => {});
+          }
         } catch (err) {
           console.error('Duel settlement error:', err);
         }
@@ -1440,7 +1559,7 @@ export default function App() {
     }
   }, [rooms, user, fbUser]);
 
-  // Settle completed PvP Coinflips atomically per user once
+  // Settle completed PvP Coinflips atomically per user once (5% PvP tax → Owner Tax Inventory)
   useEffect(() => {
     if (!user || !fbUser) return;
     for (const flip of coinflips) {
@@ -1452,6 +1571,7 @@ export default function App() {
 
       settledCoinflipIdsRef.current.add(flip.id);
       const txId = `tx_${user.uid}_cf_${flip.id}`.slice(0, 128);
+      const taxDropId = `tax_cf_${flip.id}`.slice(0, 128);
 
       (async () => {
         try {
@@ -1466,6 +1586,8 @@ export default function App() {
             Math.round(flip.leftPlayer.gemAmount || 0) +
             Math.round(flip.rightPlayer!.gemAmount || 0);
           const allPetPot = [...flip.leftPlayer.pets, ...flip.rightPlayer!.pets];
+          const split = computePvpTaxSplit(totalGemPot, allPetPot);
+          const netWinAfterTax = Math.max(0, oppWager - split.taxValue);
 
           await runTransaction(db, async (tx) => {
             const uRef = doc(db, 'users', user.uid);
@@ -1485,7 +1607,7 @@ export default function App() {
             let nextGems = curGems;
             let nextInv = [...curInv];
             if (userWon) {
-              const wonPets = allPetPot.map((p, idx) =>
+              const wonPets = split.winnerPets.map((p, idx) =>
                 sanitizePetForFirestore({
                   ...p,
                   id: `${p.id}-cf-${Date.now()}-${idx}`,
@@ -1494,10 +1616,10 @@ export default function App() {
               if (wonPets.length > 0) {
                 nextInv = [...wonPets, ...nextInv].slice(0, 100);
               }
-              nextGems += totalGemPot;
+              nextGems += split.winnerGems;
             }
 
-            const deltaNet = userWon ? oppWager : -myWager;
+            const deltaNet = userWon ? netWinAfterTax : -myWager;
             const nextWagered = curWagered + myWager;
 
             tx.update(uRef, {
@@ -1505,7 +1627,7 @@ export default function App() {
               inventory: nextInv,
               totalWagered: Math.round(nextWagered),
               netProfit: Math.round(curNet + deltaNet),
-              biggestWin: userWon ? Math.max(curBest, oppWager) : curBest,
+              biggestWin: userWon ? Math.max(curBest, netWinAfterTax) : curBest,
               played: curPlayed + 1,
               won: userWon ? curWon + 1 : curWon,
               lost: userWon ? curLost : curLost + 1,
@@ -1515,7 +1637,9 @@ export default function App() {
             tx.set(txRef, {
               uid: user.uid,
               type: userWon ? 'coinflip_win' : 'coinflip_loss',
-              description: `Coinflip ${userWon ? 'Win' : 'Loss'} (${flip.winnerSide})`,
+              description: `Coinflip ${userWon ? 'Win' : 'Loss'} (${flip.winnerSide}${
+                userWon && split.taxValue > 0 ? ' · 5% Tax' : ''
+              })`,
               amount: Math.round(deltaNet),
               status: 'Confirmed',
               createdAt: serverTimestamp(),
@@ -1531,6 +1655,27 @@ export default function App() {
               updatedAt: serverTimestamp(),
             });
           });
+
+          if (userWon && split.taxValue > 0) {
+            await setDoc(doc(db, 'taxDrops', taxDropId), {
+              id: taxDropId,
+              matchType: 'coinflip',
+              matchId: flip.id,
+              reportedByUid: user.uid,
+              winnerUid: user.uid,
+              winnerUsername: user.username.slice(0, 32),
+              potValue: Math.round(split.totalPotValue),
+              taxGems: Math.round(split.taxGems),
+              taxPets: split.taxPets.map((p, idx) =>
+                sanitizePetForFirestore({
+                  ...p,
+                  id: `${p.id}-tax-${Date.now()}-${idx}`,
+                })
+              ),
+              claimed: false,
+              createdAt: serverTimestamp(),
+            }).catch(() => {});
+          }
         } catch (err) {
           console.error('Coinflip settlement error:', err);
         }
@@ -1538,7 +1683,7 @@ export default function App() {
     }
   }, [coinflips, user, fbUser]);
 
-  // Settle completed Jackpot rounds atomically per participant once
+  // Settle completed Jackpot rounds atomically per participant once (5% PvP tax → Owner Tax Inventory)
   useEffect(() => {
     if (!user || !fbUser) return;
     for (const jp of jackpots) {
@@ -1549,6 +1694,7 @@ export default function App() {
 
       settledJackpotIdsRef.current.add(jp.id);
       const txId = `tx_${user.uid}_jp_${jp.id}`.slice(0, 128);
+      const taxDropId = `tax_jp_${jp.id}`.slice(0, 128);
 
       (async () => {
         try {
@@ -1564,6 +1710,8 @@ export default function App() {
             0
           );
           const oppValue = Math.max(0, jp.totalValue - myWager);
+          const split = computePvpTaxSplit(totalGemPot, allPetPot);
+          const netWinAfterTax = Math.max(0, oppValue - split.taxValue);
 
           await runTransaction(db, async (tx) => {
             const uRef = doc(db, 'users', user.uid);
@@ -1583,7 +1731,7 @@ export default function App() {
             let nextGems = curGems;
             let nextInv = [...curInv];
             if (userWon) {
-              const wonPets = allPetPot.map((p, idx) =>
+              const wonPets = split.winnerPets.map((p, idx) =>
                 sanitizePetForFirestore({
                   ...p,
                   id: `${p.id}-jp-${Date.now()}-${idx}`,
@@ -1592,10 +1740,10 @@ export default function App() {
               if (wonPets.length > 0) {
                 nextInv = [...wonPets, ...nextInv].slice(0, 100);
               }
-              nextGems += totalGemPot;
+              nextGems += split.winnerGems;
             }
 
-            const deltaNet = userWon ? oppValue : -myWager;
+            const deltaNet = userWon ? netWinAfterTax : -myWager;
             const nextWagered = curWagered + myWager;
 
             tx.update(uRef, {
@@ -1603,7 +1751,7 @@ export default function App() {
               inventory: nextInv,
               totalWagered: Math.round(nextWagered),
               netProfit: Math.round(curNet + deltaNet),
-              biggestWin: userWon ? Math.max(curBest, oppValue) : curBest,
+              biggestWin: userWon ? Math.max(curBest, netWinAfterTax) : curBest,
               played: curPlayed + 1,
               won: userWon ? curWon + 1 : curWon,
               lost: userWon ? curLost : curLost + 1,
@@ -1613,7 +1761,9 @@ export default function App() {
             tx.set(txRef, {
               uid: user.uid,
               type: userWon ? 'jackpot_win' : 'jackpot_loss',
-              description: `Jackpot Vault ${userWon ? 'Win' : 'Entry'} (${formatGems(jp.totalValue)} Pot)`,
+              description: `Jackpot Vault ${userWon ? 'Win' : 'Entry'} (${formatGems(jp.totalValue)} Pot${
+                userWon && split.taxValue > 0 ? ' · 5% Tax' : ''
+              })`,
               amount: Math.round(deltaNet),
               status: 'Confirmed',
               createdAt: serverTimestamp(),
@@ -1629,6 +1779,27 @@ export default function App() {
               updatedAt: serverTimestamp(),
             });
           });
+
+          if (userWon && split.taxValue > 0) {
+            await setDoc(doc(db, 'taxDrops', taxDropId), {
+              id: taxDropId,
+              matchType: 'jackpot',
+              matchId: jp.id,
+              reportedByUid: user.uid,
+              winnerUid: user.uid,
+              winnerUsername: user.username.slice(0, 32),
+              potValue: Math.round(split.totalPotValue),
+              taxGems: Math.round(split.taxGems),
+              taxPets: split.taxPets.map((p, idx) =>
+                sanitizePetForFirestore({
+                  ...p,
+                  id: `${p.id}-tax-${Date.now()}-${idx}`,
+                })
+              ),
+              claimed: false,
+              createdAt: serverTimestamp(),
+            }).catch(() => {});
+          }
         } catch (err) {
           console.error('Jackpot settlement error:', err);
         }
@@ -2477,6 +2648,8 @@ export default function App() {
     pets: PetItem[];
     gemAmount: number;
     firstTo: 3 | 5;
+    duelMode: DiceDuelMode;
+    diceColors: [DiceColor, DiceColor];
   }): Promise<boolean> => {
     if (!user || !fbUser) {
       setAuthOpen(true);
@@ -2487,6 +2660,12 @@ export default function App() {
     const petsValue = cleanPets.reduce((a, p) => a + p.value, 0);
     const wagerValue = Math.round(petsValue + gemBet);
     if (wagerValue <= 0) return false;
+
+    const duelMode: DiceDuelMode = payload.duelMode === 'color' ? 'color' : 'classic';
+    const pickedColors: [DiceColor, DiceColor] =
+      Array.isArray(payload.diceColors) && payload.diceColors.length === 2
+        ? [payload.diceColors[0], payload.diceColors[1]]
+        : ['Red', 'Green'];
 
     const petIdsToLock = new Set(cleanPets.map((p) => p.id));
     const roomId = `room-${Date.now()}-${Math.floor(Math.random() * 9999)}`;
@@ -2517,12 +2696,13 @@ export default function App() {
           id: roomId,
           createdByUid: user.uid,
           status: 'waiting',
+          mode: duelMode,
           firstTo: payload.firstTo === 5 ? 5 : 3,
           leftScore: 0,
           rightScore: 0,
           totalValue: wagerValue,
           seedCommitment: randomHex64(),
-          clientSeed: `ps99flip-${Math.floor(Math.random() * 99999)}`,
+          clientSeed: `99flip-${Math.floor(Math.random() * 99999)}`,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
           leftPlayer: {
@@ -2532,7 +2712,7 @@ export default function App() {
             level: 0,
             rank: isOwner ? 'Owner' : 'Player',
             avatarUrl: user.avatarUrl || avatars[user.robloxId] || '',
-            colors: ['Red', 'Green'],
+            colors: pickedColors,
             wagerValue,
             pets: cleanPets,
             gemAmount: gemBet,
@@ -2543,7 +2723,10 @@ export default function App() {
       });
 
       setActiveMatchRoomId(roomId);
-      notify('Duel Created', `Room opened for ${formatGems(wagerValue)} — waiting for opponent.`);
+      notify(
+        duelMode === 'color' ? 'Color Dice Duel Created' : 'Classic Dice Duel Created',
+        `Room opened for ${formatGems(wagerValue)} — auto-rolls once opponent joins.`
+      );
       return true;
     } catch (err) {
       notify('Cannot Create Duel', err instanceof Error ? err.message : 'Unable to create room.');
@@ -2553,7 +2736,7 @@ export default function App() {
 
   const handleJoinDuel = async (
     room: DiceRoom,
-    payload: { pets: PetItem[]; gemAmount: number }
+    payload: { pets: PetItem[]; gemAmount: number; diceColors: [DiceColor, DiceColor] }
   ): Promise<boolean> => {
     if (!user || !fbUser) return false;
     const cleanPets = payload.pets.map(sanitizePetForFirestore);
@@ -2589,6 +2772,11 @@ export default function App() {
         }
         if (curGems < gemBet) throw new Error('Insufficient Gems balance.');
 
+        const joinedColors: [DiceColor, DiceColor] =
+          rd.mode === 'color' && Array.isArray(payload.diceColors) && payload.diceColors.length === 2
+            ? [payload.diceColors[0], payload.diceColors[1]]
+            : ['Purple', 'Blue'];
+
         tx.update(uRef, {
           gems: curGems - gemBet,
           inventory: remaining,
@@ -2605,7 +2793,7 @@ export default function App() {
             level: 0,
             rank: isOwner ? 'Owner' : 'Player',
             avatarUrl: user.avatarUrl || avatars[user.robloxId] || '',
-            colors: ['Purple', 'Blue'],
+            colors: joinedColors,
             wagerValue: totalWager,
             pets: cleanPets,
             gemAmount: gemBet,
@@ -2665,17 +2853,271 @@ export default function App() {
     }
   };
 
-  const handleUpdateRoom = async (updated: DiceRoom) => {
+  const handleAdvanceAutoRound = async (room: DiceRoom) => {
+    if (!fbUser) return;
     try {
-      await updateDoc(doc(db, 'rooms', updated.id), {
-        leftScore: Math.round(updated.leftScore),
-        rightScore: Math.round(updated.rightScore),
-        status: updated.status,
-        rounds: updated.rounds,
-        updatedAt: serverTimestamp(),
+      await runTransaction(db, async (tx) => {
+        const rRef = doc(db, 'rooms', room.id);
+        const snap = await tx.get(rRef);
+        if (!snap.exists()) return;
+        const rd = snap.data();
+        if (rd.status !== 'live' || !rd.rightPlayer) return;
+
+        const curRounds = Array.isArray(rd.rounds) ? rd.rounds : [];
+        if (curRounds.length !== room.rounds.length) return;
+
+        const firstTo = Number(rd.firstTo || 3);
+        const curLeft = Math.round(Number(rd.leftScore) || 0);
+        const curRight = Math.round(Number(rd.rightScore) || 0);
+        if (curLeft >= firstTo || curRight >= firstTo) return;
+
+        const nextRoundNum = curRounds.length + 1;
+        const leftColors: DiceColor[] = Array.isArray(rd.leftPlayer?.colors)
+          ? rd.leftPlayer.colors
+          : ['Red', 'Green'];
+        const rightColors: DiceColor[] = Array.isArray(rd.rightPlayer?.colors)
+          ? rd.rightPlayer.colors
+          : ['Purple', 'Blue'];
+
+        const roundResult =
+          rd.mode === 'color'
+            ? rollColorDuelRound(nextRoundNum, leftColors, rightColors)
+            : rollClassicDuelRound(nextRoundNum);
+
+        const nextLeft = curLeft + (roundResult.roundWinner === 'left' ? 1 : 0);
+        const nextRight = curRight + (roundResult.roundWinner === 'right' ? 1 : 0);
+        const finished = nextLeft >= firstTo || nextRight >= firstTo;
+
+        tx.update(rRef, {
+          leftScore: nextLeft,
+          rightScore: nextRight,
+          status: finished ? 'completed' : 'live',
+          rounds: [...curRounds, roundResult],
+          updatedAt: serverTimestamp(),
+        });
       });
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `rooms/${updated.id}`);
+      if (!isPermissionDeniedError(err)) {
+        console.error('Auto-roll advance error:', err);
+      }
+    }
+  };
+
+  const handleTakeTaxToOwner = async (gems: number, petIds: string[]) => {
+    if (!isOwner || !user || !fbUser) return;
+    const requestedGems = Math.max(0, Math.round(gems));
+    const petSet = new Set(petIds);
+
+    try {
+      await runTransaction(db, async (tx) => {
+        const tRef = doc(db, 'taxTreasury', 'main');
+        const uRef = doc(db, 'users', user.uid);
+        const [tSnap, uSnap] = await Promise.all([tx.get(tRef), tx.get(uRef)]);
+        if (!tSnap.exists() || !uSnap.exists()) return;
+
+        const td = tSnap.data();
+        const ud = uSnap.data();
+        const curTaxGems = Math.max(0, Math.round(Number(td.gems) || 0));
+        const curTaxPets: PetItem[] = Array.isArray(td.pets) ? td.pets : [];
+        const actualGems = Math.min(curTaxGems, requestedGems);
+        const takenPets = curTaxPets.filter((p) => petSet.has(p.id));
+        const remainingTaxPets = curTaxPets.filter((p) => !petSet.has(p.id));
+        if (actualGems <= 0 && takenPets.length === 0) return;
+
+        const curUserGems = Math.max(0, Math.round(Number(ud.gems) || 0));
+        const curUserInv: PetItem[] = Array.isArray(ud.inventory) ? ud.inventory : [];
+        const grantedPets = takenPets.map((p, idx) =>
+          sanitizePetForFirestore({
+            ...p,
+            id: `${p.id}-own-${Date.now()}-${idx}`,
+          })
+        );
+        const takenRap = takenPets.reduce((acc, p) => acc + Math.max(0, Math.round(p.value || 0)), 0);
+
+        const histEntry: TaxTreasuryHistoryItem = {
+          id: `th-${Date.now()}`,
+          action: 'take',
+          summary: `Took ${formatGems(actualGems)} Gems & ${takenPets.length} pet(s) to @${user.username}`,
+          gemsDelta: -actualGems,
+          petsCount: takenPets.length,
+          createdAtMs: Date.now(),
+        };
+        const curHist: TaxTreasuryHistoryItem[] = Array.isArray(td.history) ? td.history : [];
+
+        tx.update(tRef, {
+          gems: curTaxGems - actualGems,
+          pets: remainingTaxPets,
+          history: [histEntry, ...curHist].slice(0, 20),
+          updatedAt: serverTimestamp(),
+        });
+
+        tx.update(uRef, {
+          gems: curUserGems + actualGems,
+          inventory: [...grantedPets, ...curUserInv].slice(0, 100),
+          updatedAt: serverTimestamp(),
+        });
+
+        tx.set(doc(collection(db, 'transactions')), {
+          uid: user.uid,
+          type: 'owner_grant',
+          description: `Tax Vault Claim (+${formatGems(actualGems)} Gems, ${takenPets.length} pets)`,
+          amount: actualGems + takenRap,
+          status: 'Confirmed',
+          createdAt: serverTimestamp(),
+        });
+      });
+      playSuccessChime();
+      notify('Tax Vault Claimed', 'Transferred selected tax assets to your Vault.');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, 'taxTreasury/main');
+    }
+  };
+
+  const handleGiveawayFromTax = async (
+    targetUid: string,
+    gems: number,
+    petIds: string[],
+    announce: boolean
+  ) => {
+    if (!isOwner || !user || !fbUser) return;
+    const requestedGems = Math.max(0, Math.round(gems));
+    const petSet = new Set(petIds);
+    let recipientName = 'Player';
+    let sentGems = 0;
+    let sentPetsCount = 0;
+
+    try {
+      await runTransaction(db, async (tx) => {
+        const tRef = doc(db, 'taxTreasury', 'main');
+        const uRef = doc(db, 'users', targetUid);
+        const [tSnap, uSnap] = await Promise.all([tx.get(tRef), tx.get(uRef)]);
+        if (!tSnap.exists() || !uSnap.exists()) return;
+
+        const td = tSnap.data();
+        const ud = uSnap.data();
+        recipientName = String(ud.robloxUsername || ud.displayName || 'Player');
+
+        const curTaxGems = Math.max(0, Math.round(Number(td.gems) || 0));
+        const curTaxPets: PetItem[] = Array.isArray(td.pets) ? td.pets : [];
+        const actualGems = Math.min(curTaxGems, requestedGems);
+        const giftedPets = curTaxPets.filter((p) => petSet.has(p.id));
+        const remainingTaxPets = curTaxPets.filter((p) => !petSet.has(p.id));
+        if (actualGems <= 0 && giftedPets.length === 0) return;
+
+        sentGems = actualGems;
+        sentPetsCount = giftedPets.length;
+
+        const curUserGems = Math.max(0, Math.round(Number(ud.gems) || 0));
+        const curUserInv: PetItem[] = Array.isArray(ud.inventory) ? ud.inventory : [];
+        const grantedPets = giftedPets.map((p, idx) =>
+          sanitizePetForFirestore({
+            ...p,
+            id: `${p.id}-gw-${Date.now()}-${idx}`,
+          })
+        );
+        const giftRap = giftedPets.reduce((acc, p) => acc + Math.max(0, Math.round(p.value || 0)), 0);
+
+        const histEntry: TaxTreasuryHistoryItem = {
+          id: `th-${Date.now()}`,
+          action: 'giveaway',
+          summary: `Giveaway to @${recipientName}: ${formatGems(actualGems)} Gems & ${giftedPets.length} pet(s)`,
+          gemsDelta: -actualGems,
+          petsCount: giftedPets.length,
+          createdAtMs: Date.now(),
+        };
+        const curHist: TaxTreasuryHistoryItem[] = Array.isArray(td.history) ? td.history : [];
+
+        tx.update(tRef, {
+          gems: curTaxGems - actualGems,
+          pets: remainingTaxPets,
+          giveawaysCount: Math.max(0, Math.round(Number(td.giveawaysCount) || 0)) + 1,
+          history: [histEntry, ...curHist].slice(0, 20),
+          updatedAt: serverTimestamp(),
+        });
+
+        tx.update(uRef, {
+          gems: curUserGems + actualGems,
+          inventory: [...grantedPets, ...curUserInv].slice(0, 100),
+          updatedAt: serverTimestamp(),
+        });
+
+        tx.set(doc(collection(db, 'transactions')), {
+          uid: targetUid,
+          type: 'owner_grant',
+          description: `99flip Tax Giveaway (${formatGems(actualGems)} Gems, ${giftedPets.length} pets)`,
+          amount: actualGems + giftRap,
+          status: 'Confirmed',
+          createdAt: serverTimestamp(),
+        });
+      });
+
+      if (announce && (sentGems > 0 || sentPetsCount > 0)) {
+        await handleBroadcastChat(
+          `GIVEAWAY WINNER: @${recipientName} won ${formatGems(sentGems)} Gems & ${sentPetsCount} pet(s) from the 99flip Tax Vault!`
+        );
+      }
+      playSuccessChime();
+      notify('Tax Giveaway Sent', `Delivered to @${recipientName}!`);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, 'taxTreasury/main');
+    }
+  };
+
+  const handleCreateTaxEvent = async (
+    rawCode: string,
+    eventTitle: string,
+    gemAmount: number
+  ) => {
+    if (!isOwner || !user || !fbUser) return;
+    const code = rawCode.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 32);
+    const amount = Math.max(0, Math.round(gemAmount));
+    if (!code || amount <= 0) return;
+
+    try {
+      let funded = false;
+      await runTransaction(db, async (tx) => {
+        const tRef = doc(db, 'taxTreasury', 'main');
+        const tSnap = await tx.get(tRef);
+        if (!tSnap.exists()) return;
+        const td = tSnap.data();
+        const curTaxGems = Math.max(0, Math.round(Number(td.gems) || 0));
+        if (curTaxGems < amount) return;
+
+        const histEntry: TaxTreasuryHistoryItem = {
+          id: `th-${Date.now()}`,
+          action: 'event',
+          summary: `Event "${eventTitle.slice(0, 40)}" · Code ${code} (${formatGems(amount)} Gems)`,
+          gemsDelta: -amount,
+          petsCount: 0,
+          createdAtMs: Date.now(),
+        };
+        const curHist: TaxTreasuryHistoryItem[] = Array.isArray(td.history) ? td.history : [];
+
+        tx.update(tRef, {
+          gems: curTaxGems - amount,
+          eventsCreated: Math.max(0, Math.round(Number(td.eventsCreated) || 0)) + 1,
+          history: [histEntry, ...curHist].slice(0, 20),
+          updatedAt: serverTimestamp(),
+        });
+
+        tx.set(doc(db, 'promoCodes', code), {
+          code,
+          amount,
+          active: true,
+          createdAt: serverTimestamp(),
+        });
+        funded = true;
+      });
+
+      if (funded) {
+        await handleBroadcastChat(
+          `EVENT LIVE — ${eventTitle}: Redeem code ${code} in Rewards for ${formatGems(amount)} Gems (funded from Tax Vault)!`
+        );
+        playSuccessChime();
+        notify('Tax Event Launched', `Code ${code} live for ${formatGems(amount)} Gems.`);
+      }
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, 'taxTreasury/main');
     }
   };
 
@@ -3010,16 +3452,7 @@ export default function App() {
         const entries: JackpotEntry[] = Array.isArray(jd.entries) ? jd.entries : [];
         if (entries.length < 2) return;
 
-        const total = entries.reduce((acc, e) => acc + e.wagerValue, 0);
-        let ticket = Math.random() * total;
-        let winner = entries[entries.length - 1];
-        for (const e of entries) {
-          ticket -= e.wagerValue;
-          if (ticket <= 0) {
-            winner = e;
-            break;
-          }
-        }
+        const winner = pickWeightedJackpotWinner(entries);
 
         tx.update(jRef, {
           status: 'completed',
@@ -3183,7 +3616,6 @@ export default function App() {
               activeJackpot={activeJackpot}
               liveRapPets={liveRapPets}
               rapSource={rapSource}
-              practiceBank={practiceBank}
               onNavigate={setActivePage}
               onOpenProfile={() => setInspectedProfile(user)}
               onOpenAuth={() => setAuthOpen(true)}
@@ -3197,12 +3629,10 @@ export default function App() {
               rooms={rooms}
               currentUid={user?.uid}
               avatars={avatars}
-              practiceBank={practiceBank}
-              onSettlePractice={handleSettlePractice}
-              onRefillPractice={handleRefillPractice}
-              onCelebrate={triggerCelebration}
-              onCreateRoom={() =>
-                fbUser ? setWagerModal({ mode: 'create-duel' }) : setAuthOpen(true)
+              onCreateRoom={(duelMode) =>
+                fbUser
+                  ? setWagerModal({ mode: 'create-duel', duelMode })
+                  : setAuthOpen(true)
               }
               onJoinRoom={handleOpenJoinDuel}
               onCancelRoom={handleCancelDuel}
@@ -3215,10 +3645,6 @@ export default function App() {
               games={coinflips}
               currentUid={user?.uid}
               avatars={avatars}
-              practiceBank={practiceBank}
-              onSettlePractice={handleSettlePractice}
-              onRefillPractice={handleRefillPractice}
-              onCelebrate={triggerCelebration}
               onCreateGame={() =>
                 fbUser ? setWagerModal({ mode: 'create-coinflip' }) : setAuthOpen(true)
               }
@@ -3236,9 +3662,6 @@ export default function App() {
               recentRounds={recentJackpots}
               user={user}
               avatars={avatars}
-              practiceBank={practiceBank}
-              onSettlePractice={handleSettlePractice}
-              onRefillPractice={handleRefillPractice}
               onJoinPot={() =>
                 fbUser ? setWagerModal({ mode: 'join-jackpot' }) : setAuthOpen(true)
               }
@@ -3275,11 +3698,15 @@ export default function App() {
                 ),
               ]}
               siteConfig={siteConfig}
+              taxTreasury={taxTreasury}
               getFirebaseToken={async () => (fbUser ? fbUser.getIdToken() : null)}
               onUpdateSiteConfig={handleUpdateSiteConfig}
               onProcessTrade={handleProcessTradeByOwner}
               onAdjustUserGems={handleAdjustUserGemsByOwner}
               onSpawnPetForUser={handleSpawnPetForUser}
+              onTakeTaxToOwner={handleTakeTaxToOwner}
+              onGiveawayFromTax={handleGiveawayFromTax}
+              onCreateTaxEvent={handleCreateTaxEvent}
               onBroadcastChat={handleBroadcastChat}
               onClearChat={handleClearChat}
               onDeleteRoom={handleDeleteRoom}
@@ -3435,7 +3862,7 @@ export default function App() {
         currentUid={user?.uid}
         isOwner={isOwner}
         avatars={avatars}
-        onUpdateRoom={handleUpdateRoom}
+        onAdvanceAutoRound={handleAdvanceAutoRound}
         onCelebrate={triggerCelebration}
       />
 
@@ -3455,7 +3882,9 @@ export default function App() {
           wagerModal?.mode === 'create-duel'
             ? 'Create PvP Dice Duel'
             : wagerModal?.mode === 'join-duel'
-              ? 'Join Dice Duel'
+              ? wagerModal.room.mode === 'color'
+                ? 'Join Color Dice Duel'
+                : 'Join Classic Dice Duel'
               : wagerModal?.mode === 'create-coinflip'
                 ? 'Create PvP Coinflip'
                 : wagerModal?.mode === 'join-coinflip'
@@ -3464,16 +3893,16 @@ export default function App() {
         }
         subtitle={
           wagerModal?.mode === 'join-duel' || wagerModal?.mode === 'join-coinflip'
-            ? 'Match the opponent wager (±10%) with PS99 Pets and/or Gems.'
+            ? 'Match the opponent wager (±10%) with PS99 Pets and/or Gems. Rounds roll automatically!'
             : wagerModal?.mode === 'join-jackpot'
-              ? 'Deposit PS99 Pets and/or Gems into the live multi-player pot.'
-              : 'Wager PS99 Pets and/or Gems — other players can join live.'
+              ? 'Deposit PS99 Pets and/or Gems into the live multi-player PvP pot (5% tax).'
+              : 'Wager PS99 Pets and/or Gems — 100% PvP (5% fee goes to Owner Tax Vault).'
         }
         submitLabel={
           wagerModal?.mode === 'create-duel'
             ? 'Post Duel Room'
             : wagerModal?.mode === 'join-duel'
-              ? 'Join & Start Duel'
+              ? 'Join & Auto-Roll'
               : wagerModal?.mode === 'create-coinflip'
                 ? 'Post Coinflip'
                 : wagerModal?.mode === 'join-coinflip'
@@ -3483,6 +3912,13 @@ export default function App() {
         inventory={inventory}
         gemsAvailable={user?.gems || 0}
         showMatchTarget={wagerModal?.mode === 'create-duel'}
+        initialDuelMode={wagerModal?.mode === 'create-duel' ? wagerModal.duelMode : 'classic'}
+        duelModeForJoin={wagerModal?.mode === 'join-duel' ? (wagerModal.room.mode || 'classic') : undefined}
+        takenDiceColors={
+          wagerModal?.mode === 'join-duel' && wagerModal.room.mode === 'color'
+            ? wagerModal.room.leftPlayer.colors
+            : []
+        }
         showSideSelector={wagerModal?.mode === 'create-coinflip'}
         lockedSide={
           wagerModal?.mode === 'join-coinflip'

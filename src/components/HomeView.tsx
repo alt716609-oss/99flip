@@ -6,6 +6,7 @@ import {
   Flame,
   LogIn,
   Search,
+  ShieldCheck,
   Sparkles,
   Swords,
   UserCheck,
@@ -26,7 +27,7 @@ import {
   HERO_BANNER_IMG,
   formatGems,
 } from '../data/mockData';
-import { filterAndSortRapPets, type PracticeBankState } from '../lib/arenaMath';
+import { filterAndSortRapPets } from '../lib/arenaMath';
 import { playClick } from '../lib/soundFx';
 import { AvatarImage, GemIcon, PetThumbnail } from './Icons';
 
@@ -40,7 +41,6 @@ interface HomeViewProps {
   activeJackpot: JackpotRound | null;
   liveRapPets: PetItem[];
   rapSource: 'biggames' | 'fallback';
-  practiceBank: PracticeBankState;
   onNavigate: (page: ActivePage) => void;
   onOpenProfile: () => void;
   onOpenAuth: () => void;
@@ -58,7 +58,6 @@ export function HomeView({
   activeJackpot,
   liveRapPets,
   rapSource,
-  practiceBank,
   onNavigate,
   onOpenProfile,
   onOpenAuth,
@@ -113,15 +112,17 @@ export function HomeView({
             <div className="flex flex-wrap items-center gap-2 text-[11px] font-semibold uppercase tracking-widest text-sky-300 font-mono-num">
               <span>{rapSource === 'biggames' ? 'Big Games RAP Live' : 'PS99 RAP Index'}</span>
               <span className="text-slate-600">·</span>
-              <span>{activeDuelsCount + activeFlipsCount} PvP Tables</span>
+              <span>100% PvP Only</span>
+              <span className="text-slate-600">·</span>
+              <span>{activeDuelsCount + activeFlipsCount} Open Tables</span>
               <span className="text-slate-600">·</span>
               <span className="text-amber-300">{formatGems(potValue)} Vault Pot</span>
             </div>
             <h1 className="font-display text-2xl sm:text-3xl font-extrabold tracking-tight text-white leading-tight text-balance">
-              Roll, Flip &amp; Win Real PS99 Values
+              100% PvP PS99 Arena — Zero House Bets
             </h1>
             <p className="text-xs sm:text-sm text-slate-300 max-w-lg">
-              Challenge players live with PS99 Pets &amp; Gems or jump straight into instant Practice tables synced to real Big Games RAP.
+              Battle real players with PS99 Pets &amp; Gems in auto-roll Classic &amp; Color Dice Duels, 3D Coinflip, and Jackpot Vault synced to live Big Games RAP.
             </p>
 
             <div className="flex flex-wrap items-center gap-2.5 pt-1.5">
@@ -177,7 +178,7 @@ export function HomeView({
             </div>
           </div>
 
-          {/* Right: Compact Account / Practice HUD */}
+          {/* Right: Compact Vault / PvP Status HUD */}
           {user ? (
             <div className="vault-card rounded-xl p-4 w-full lg:w-80 shrink-0 space-y-3">
               <div className="flex items-center justify-between gap-3">
@@ -208,10 +209,11 @@ export function HomeView({
                 </button>
               </div>
               <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-800/80 text-[11px]">
-                <span className="text-slate-400">
-                  Practice Bank:{' '}
+                <span className="inline-flex items-center gap-1 text-slate-400">
+                  <GemIcon className="w-3.5 h-3.5" />
+                  Vault Gems:{' '}
                   <strong className="font-mono-num text-emerald-400">
-                    {formatGems(practiceBank.gems)}
+                    {formatGems(user.gems)}
                   </strong>
                 </span>
                 {(!user.robloxId || !user.discordUsername) && (
@@ -229,19 +231,20 @@ export function HomeView({
               </div>
             </div>
           ) : (
-            <div className="vault-card rounded-xl p-4 w-full lg:w-72 shrink-0 space-y-2.5">
+            <div className="vault-card rounded-xl p-4 w-full lg:w-76 shrink-0 space-y-2.5">
               <div className="flex items-center justify-between">
-                <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-400">
-                  Instant Sandbox
+                <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-400 flex items-center gap-1.5">
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  <span>Pure PvP Arena</span>
                 </span>
-                <span className="font-mono-num text-xs text-slate-400">Free Refills</span>
+                <span className="font-mono-num text-[11px] text-amber-300">5% Tax → Events</span>
               </div>
-              <div className="flex items-center gap-2 font-mono-num text-xl font-extrabold text-white">
-                <GemIcon className="w-5 h-5" />
-                <span>{formatGems(practiceBank.gems)}</span>
+              <div className="flex items-center gap-2 font-mono-num text-lg font-extrabold text-white">
+                <Swords className="w-5 h-5 text-rose-400" />
+                <span>{activeDuelsCount + activeFlipsCount} Live PvP Matches</span>
               </div>
               <p className="text-[11px] text-slate-400 leading-relaxed">
-                Practice Gems ready to roll Dice Duels, flip Ruby/Sapphire coins, or spin Jackpot bots right now.
+                Zero house bots or house bets. Every match is player-vs-player with auto-roll fairness and a 5% community event tax.
               </p>
             </div>
           )}
@@ -275,10 +278,10 @@ export function HomeView({
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Flame className="w-5 h-5 text-rose-500" />
-            <h2 className="font-display text-lg font-bold text-white">Arena Game Modes</h2>
+            <h2 className="font-display text-lg font-bold text-white">PvP Arena Modes</h2>
           </div>
           <span className="text-xs text-slate-400 font-mono-num">
-            {activeDuelsCount + activeFlipsCount + (potPlayers > 0 ? 1 : 0)} Live Tables · Solo Practice Open
+            {activeDuelsCount + activeFlipsCount + (potPlayers > 0 ? 1 : 0)} Live Tables · Player vs Player Only
           </span>
         </div>
 
@@ -303,7 +306,7 @@ export function HomeView({
                 className="absolute inset-0 bg-gradient-to-t from-[#0d1421] via-[#0d1421]/30 to-transparent"
               />
               <span className="absolute top-3 left-3 text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-md bg-rose-500/20 border border-rose-500/40 text-rose-300 backdrop-blur-sm">
-                1v1 + Bot Practice
+                Auto-Roll · Classic &amp; Color
               </span>
             </div>
             <div className="p-4 flex items-center justify-between gap-3">
@@ -312,7 +315,7 @@ export function HomeView({
                 <p className="text-xs text-slate-400 mt-0.5 truncate">
                   {activeDuelsCount > 0
                     ? `${activeDuelsCount} Live · ${formatGems(activeDuelsValue)} Pot`
-                    : 'Roll high dice vs House Bot or PvP'}
+                    : 'Auto-roll Classic & Color Dice PvP'}
                 </p>
               </div>
               <span className="inline-flex items-center gap-1 text-xs font-semibold text-rose-400 group-hover:translate-x-0.5 transition-transform shrink-0">
@@ -341,7 +344,7 @@ export function HomeView({
                 className="absolute inset-0 bg-gradient-to-t from-[#0d1421] via-[#0d1421]/30 to-transparent"
               />
               <span className="absolute top-3 left-3 text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-md bg-sky-500/20 border border-sky-500/40 text-sky-300 backdrop-blur-sm">
-                50/50 + Instant Flip
+                1v1 PvP Flip
               </span>
             </div>
             <div className="p-4 flex items-center justify-between gap-3">
@@ -350,7 +353,7 @@ export function HomeView({
                 <p className="text-xs text-slate-400 mt-0.5 truncate">
                   {activeFlipsCount > 0
                     ? `${activeFlipsCount} Open · ${formatGems(activeFlipsValue)} Pot`
-                    : 'Ruby vs Sapphire 3D metallic flip'}
+                    : 'Ruby vs Sapphire 3D PvP toss'}
                 </p>
               </div>
               <span className="inline-flex items-center gap-1 text-xs font-semibold text-sky-400 group-hover:translate-x-0.5 transition-transform shrink-0">
@@ -379,7 +382,7 @@ export function HomeView({
                 className="absolute inset-0 bg-gradient-to-t from-[#0d1421] via-[#0d1421]/30 to-transparent"
               />
               <span className="absolute top-3 left-3 text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-md bg-amber-500/20 border border-amber-500/40 text-amber-300 backdrop-blur-sm">
-                Winner Takes All
+                Multi-Player PvP Pot
               </span>
             </div>
             <div className="p-4 flex items-center justify-between gap-3">
@@ -388,7 +391,7 @@ export function HomeView({
                 <p className="text-xs text-slate-400 mt-0.5 truncate">
                   {potValue > 0
                     ? `${potPlayers} Players · ${formatGems(potValue)} Pot`
-                    : 'Weighted bot & PvP prize reel'}
+                    : 'Live multi-player PvP prize reel'}
                 </p>
               </div>
               <span className="inline-flex items-center gap-1 text-xs font-semibold text-amber-400 group-hover:translate-x-0.5 transition-transform shrink-0">
@@ -457,7 +460,7 @@ export function HomeView({
 
           {filteredRapPets.length === 0 ? (
             <div className="vault-card rounded-xl p-8 text-center text-xs text-slate-400">
-              No PS99 pets match "{rapSearch}".
+              No PS99 pets match &quot;{rapSearch}&quot;.
             </div>
           ) : (
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">

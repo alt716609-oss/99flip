@@ -1,85 +1,87 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  DEFAULT_PRACTICE_GEMS,
-  buildPracticeJackpotField,
-  createInitialPracticeBank,
-  drawWeightedJackpotWinner,
+  DICE_COLORS,
+  PVP_TAX_RATE,
+  computePvpTaxSplit,
   filterAndSortRapPets,
-  flipPracticeCoin,
-  loadPracticeBank,
-  rollPracticeDicePair,
-  savePracticeBank,
-  settlePracticeMatch,
+  pickRemainingColors,
+  pickWeightedJackpotWinner,
+  rollClassicDuelRound,
+  rollColorDuelRound,
 } from './arenaMath.ts';
-import type { PetItem } from '../types.ts';
+import type { JackpotEntry, PetItem } from '../types.ts';
 
-test('practice bank loads default when storage missing and round-trips safely', () => {
-  const mem = new Map<string, string>();
-  const mockStorage = {
-    getItem: (k: string) => mem.get(k) ?? null,
-    setItem: (k: string, v: string) => {
-      mem.set(k, v);
-    },
-  };
+test('computePvpTaxSplit takes exact 5% gem tax without over-taxing small pet pots', () => {
+  const petA: PetItem = { id: 'p1', name: 'Huge Happy Rock', rarity: 'Huge', value: 50_000_000, accentColor: '#fff' };
+  const petB: PetItem = { id: 'p2', name: 'Huge Hell Rock', rarity: 'Huge', value: 50_000_000, accentColor: '#fff' };
 
-  const initial = loadPracticeBank(mockStorage);
-  assert.equal(initial.gems, DEFAULT_PRACTICE_GEMS);
+  const gemOnly = computePvpTaxSplit(20_000_000, []);
+  assert.equal(gemOnly.taxGems, 1_000_000);
+  assert.equal(gemOnly.winnerGems, 19_000_000);
+  assert.equal(gemOnly.taxPets.length, 0);
+  assert.equal(PVP_TAX_RATE, 0.05);
 
-  const afterWin = settlePracticeMatch(initial, 10_000_000, 20_000_000);
-  assert.equal(afterWin.gems, DEFAULT_PRACTICE_GEMS + 10_000_000);
-  assert.equal(afterWin.won, 1);
-  assert.equal(afterWin.biggestWin, 10_000_000);
+  const twoPetOnly = computePvpTaxSplit(0, [petA, petB]);
+  assert.equal(twoPetOnly.taxGems, 0);
+  assert.equal(twoPetOnly.taxPets.length, 0);
+  assert.equal(twoPetOnly.winnerPets.length, 2);
 
-  savePracticeBank(afterWin, mockStorage);
-  const reloaded = loadPracticeBank(mockStorage);
-  assert.deepEqual(reloaded, afterWin);
+  // Multi-pet pot with >= 3 pets and a small <= 12% pet sends that pet to Owner Tax Inventory
+  const smallPet: PetItem = { id: 'p3', name: 'Exclusive Owl', rarity: 'Exclusive', value: 5_000_000, accentColor: '#fff' };
+  const multiPet = computePvpTaxSplit(0, [petA, petB, smallPet]);
+  assert.equal(multiPet.taxPets.length, 1);
+  assert.equal(multiPet.taxPets[0].id, 'p3');
+  assert.equal(multiPet.winnerPets.length, 2);
 });
 
-test('settlePracticeMatch handles losses without going below zero', () => {
-  const start = { ...createInitialPracticeBank(), gems: 5_000 };
-  const afterLoss = settlePracticeMatch(start, 5_000, 0);
-  assert.equal(afterLoss.gems, 0);
-  assert.equal(afterLoss.lost, 1);
-  assert.equal(afterLoss.netProfit, -5_000);
-});
-
-test('rollPracticeDicePair produces bounded 1-6 rolls and accurate winner', () => {
-  const fixedLeftWins = [0.99, 0.99, 0.01, 0.01];
+test('rollClassicDuelRound auto-rolls 2v2 dice and resolves ties cleanly', () => {
+  // First attempt ties (6+1 = 7 vs 3+4 = 7), second attempt left wins (6+6 vs 1+2)
+  const seq = [
+    0.99, 0.01, 0.49, 0.65, // attempt 1: [6,1]=7 vs [3,4]=7 -> tie
+    0.99, 0.99, 0.01, 0.25, // attempt 2: [6,6]=12 vs [1,2]=3 -> left
+  ];
   let idx = 0;
-  const res = rollPracticeDicePair(() => fixedLeftWins[idx++] ?? 0.5);
-  assert.equal(res.left1, 6);
-  assert.equal(res.left2, 6);
-  assert.equal(res.right1, 1);
-  assert.equal(res.right2, 1);
-  assert.equal(res.round.leftTotal, 12);
-  assert.equal(res.round.rightTotal, 2);
-  assert.equal(res.round.winner, 'left');
+  const rd = rollClassicDuelRound(1, () => seq[idx++] ?? 0.5);
+  assert.equal(rd.roundNumber, 1);
+  assert.equal(rd.rolls.length, 2);
+  assert.equal(rd.rolls[0].winner, 'tie');
+  assert.equal(rd.rolls[1].winner, 'left');
+  assert.equal(rd.roundWinner, 'left');
 });
 
-test('flipPracticeCoin resolves Ruby < 0.5 and Sapphire >= 0.5', () => {
-  const winRuby = flipPracticeCoin('Ruby', 2_500_000, () => 0.12);
-  assert.equal(winRuby.winningSide, 'Ruby');
-  assert.equal(winRuby.won, true);
-  assert.equal(winRuby.payout, 5_000_000);
-
-  const loseRuby = flipPracticeCoin('Ruby', 2_500_000, () => 0.78);
-  assert.equal(loseRuby.winningSide, 'Sapphire');
-  assert.equal(loseRuby.won, false);
-  assert.equal(loseRuby.payout, 0);
+test('rollColorDuelRound awards round based on matching 3 rolled dice colors', () => {
+  // Left picked Red, Green (indices 0, 1); Right picked Purple, Blue (indices 2, 3)
+  // Roll 3 colors: Red (0.01 -> 0), Red (0.01 -> 0), Purple (0.4 -> 2) => leftHits=2, rightHits=1 -> left wins
+  const seq = [
+    0.01, 0.01, 0.4, // 3 colors: Red, Red, Purple
+    0.2, 0.5, 0.8,   // 3 pip faces
+  ];
+  let idx = 0;
+  const rd = rollColorDuelRound(2, ['Red', 'Green'], ['Purple', 'Blue'], () => seq[idx++] ?? 0.1);
+  assert.equal(rd.roundNumber, 2);
+  assert.equal(rd.roundWinner, 'left');
+  assert.equal(rd.rolls[0].leftHits, 2);
+  assert.equal(rd.rolls[0].rightHits, 1);
+  assert.deepEqual(rd.rolls[0].rolledColors, ['Red', 'Red', 'Purple']);
 });
 
-test('buildPracticeJackpotField & drawWeightedJackpotWinner select proportional winners', () => {
-  const field = buildPracticeJackpotField('littlechimp_og', 1_000_000, () => 0.5);
-  assert.equal(field.length, 4);
-  assert.equal(field[0].isUser, true);
+test('pickRemainingColors avoids taken creator colors', () => {
+  const picked = pickRemainingColors(['Red', 'Green']);
+  assert.equal(picked.length, 2);
+  assert.ok(!['Red', 'Green'].includes(picked[0]));
+  assert.ok(!['Red', 'Green'].includes(picked[1]));
+  assert.notEqual(picked[0], picked[1]);
+  assert.equal(DICE_COLORS.length, 6);
+});
 
-  const pickFirst = drawWeightedJackpotWinner(field, () => 0.01);
-  assert.equal(pickFirst.winner.uid, 'practice-you');
-  assert.ok(pickFirst.totalPot > 1_000_000);
-
-  const pickLast = drawWeightedJackpotWinner(field, () => 0.999);
-  assert.equal(pickLast.winner.uid, field[field.length - 1].uid);
+test('pickWeightedJackpotWinner selects proportional winner from live PvP entries', () => {
+  const entries: JackpotEntry[] = [
+    { uid: 'u1', userId: 1, username: 'Alpha', color: '#f43f5e', wagerValue: 1_000_000, pets: [], gemAmount: 1_000_000 },
+    { uid: 'u2', userId: 2, username: 'Beta', color: '#38bdf8', wagerValue: 9_000_000, pets: [], gemAmount: 9_000_000 },
+  ];
+  assert.equal(pickWeightedJackpotWinner(entries, () => 0.05).uid, 'u1');
+  assert.equal(pickWeightedJackpotWinner(entries, () => 0.5).uid, 'u2');
 });
 
 test('filterAndSortRapPets filters by search query and rarity descending by value', () => {

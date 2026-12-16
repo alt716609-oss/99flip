@@ -54,6 +54,7 @@
         "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "createdByUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "status": { "type": "string", "enum": ["waiting", "live", "completed"] },
+        "mode": { "type": "string", "enum": ["classic", "color"] },
         "firstTo": { "type": "integer" },
         "leftScore": { "type": "integer" },
         "rightScore": { "type": "integer" },
@@ -198,6 +199,42 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["holderRobloxUsername", "queueOpen", "showHolidayLights", "updatedAt"]
+    },
+    "TaxDrop": {
+      "title": "TaxDrop",
+      "description": "5% PvP tax drop emitted once by a match winner for reconciliation into the Owner-only Tax Inventory.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "matchType": { "type": "string", "enum": ["duel", "coinflip", "jackpot"] },
+        "matchId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reportedByUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "winnerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "winnerUsername": { "type": "string", "maxLength": 32 },
+        "potValue": { "type": "integer" },
+        "taxGems": { "type": "integer" },
+        "taxPets": { "type": "array" },
+        "claimed": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "matchType", "matchId", "reportedByUid", "winnerUid", "winnerUsername", "potValue", "taxGems", "taxPets", "claimed", "createdAt"]
+    },
+    "TaxTreasury": {
+      "title": "TaxTreasury",
+      "description": "Owner-only PvP Tax Inventory holding 5% fees for vault claims, giveaways, and promo events.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "gems": { "type": "integer" },
+        "pets": { "type": "array" },
+        "totalTaxGemsCollected": { "type": "integer" },
+        "totalTaxPetsCollected": { "type": "integer" },
+        "giveawaysCount": { "type": "integer" },
+        "eventsCreated": { "type": "integer" },
+        "history": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "gems", "pets", "totalTaxGemsCollected", "totalTaxPetsCollected", "giveawaysCount", "eventsCreated", "history", "updatedAt"]
     }
   },
   "firestore": {
@@ -244,6 +281,14 @@
     "/siteConfig/{docId}": {
       "schema": { "$ref": "#/entities/SiteConfig" },
       "description": "Global Owner-controlled trade holder and site config."
+    },
+    "/taxDrops/{dropId}": {
+      "schema": { "$ref": "#/entities/TaxDrop" },
+      "description": "Pending and claimed 5% PvP tax drops from completed matches."
+    },
+    "/taxTreasury/{docId}": {
+      "schema": { "$ref": "#/entities/TaxTreasury" },
+      "description": "Owner-only PvP Tax Inventory and history."
     }
   }
 }

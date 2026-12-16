@@ -1,6 +1,6 @@
-import React, { useState } from 'react';
-import { ChevronDown, ChevronUp, Dices, Lock, Play, X } from 'lucide-react';
-import type { DiceColor, DiceRoom, DuelRound } from '../../types';
+import React, { useEffect, useRef, useState } from 'react';
+import { ChevronDown, ChevronUp, Dices, Lock, Palette, Sparkles, X } from 'lucide-react';
+import type { DiceColor, DiceRoom } from '../../types';
 import { formatGems } from '../../data/mockData';
 import { playDiceClatter, playLossThud, playWinFanfare } from '../../lib/soundFx';
 import { AvatarImage, GemIcon, PetThumbnail } from '../Icons';
@@ -13,7 +13,7 @@ interface DiceMatchModalProps {
   currentUid?: string;
   isOwner: boolean;
   avatars: Record<number, string>;
-  onUpdateRoom: (updated: DiceRoom) => Promise<void>;
+  onAdvanceAutoRound: (room: DiceRoom) => Promise<void>;
   onCelebrate?: () => void;
 }
 
@@ -35,7 +35,6 @@ const DIE_BG: Record<DiceColor, string> = {
   Cyan: 'bg-gradient-to-br from-cyan-300 via-cyan-500 to-teal-800 border-cyan-100/50 shadow-cyan-950/60',
 };
 
-// Classic 3x3 pip positions for dice faces 1-6 (indices 0..8)
 const PIP_LAYOUTS: Record<number, number[]> = {
   1: [4],
   2: [0, 8],
@@ -50,45 +49,53 @@ function DiceFace({
   color,
   rolling,
   delayMs = 0,
+  label,
 }: {
   value: number | null;
   color: DiceColor;
   rolling: boolean;
   delayMs?: number;
+  label?: string;
 }) {
   const pips = value && PIP_LAYOUTS[value] ? PIP_LAYOUTS[value] : null;
 
   return (
-    <div
-      style={rolling && delayMs ? { animationDelay: `${delayMs}ms` } : undefined}
-      className={`relative w-16 h-16 sm:w-20 sm:h-20 rounded-2xl border-2 flex items-center justify-center shadow-xl transition-transform ${DIE_BG[color]} ${
-        rolling ? 'animate-dice-roll' : ''
-      }`}
-    >
-      {/* Top glossy bevel */}
+    <div className="flex flex-col items-center gap-1.5">
       <div
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-x-1.5 top-1 h-3 rounded-t-xl bg-white/20 blur-[1px]"
-      />
+        style={rolling && delayMs ? { animationDelay: `${delayMs}ms` } : undefined}
+        className={`relative w-16 h-16 sm:w-20 sm:h-20 rounded-2xl border-2 flex items-center justify-center shadow-xl transition-transform ${DIE_BG[color]} ${
+          rolling ? 'animate-dice-roll' : ''
+        }`}
+      >
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-1.5 top-1 h-3 rounded-t-xl bg-white/20 blur-[1px]"
+        />
 
-      {pips ? (
-        <div className="grid grid-cols-3 grid-rows-3 gap-1 w-10 h-10 sm:w-12 sm:h-12 p-1">
-          {Array.from({ length: 9 }).map((_, idx) => {
-            const active = pips.includes(idx);
-            return (
-              <span
-                key={idx}
-                className={`rounded-full transition-opacity ${
-                  active
-                    ? 'bg-white shadow-[0_1px_2px_rgba(0,0,0,0.6),0_0_6px_rgba(255,255,255,0.7)]'
-                    : 'opacity-0'
-                }`}
-              />
-            );
-          })}
-        </div>
-      ) : (
-        <Dices className="w-7 h-7 text-white/85 drop-shadow" />
+        {pips ? (
+          <div className="grid grid-cols-3 grid-rows-3 gap-1 w-10 h-10 sm:w-12 sm:h-12 p-1">
+            {Array.from({ length: 9 }).map((_, idx) => {
+              const active = pips.includes(idx);
+              return (
+                <span
+                  key={idx}
+                  className={`rounded-full transition-opacity ${
+                    active
+                      ? 'bg-white shadow-[0_1px_2px_rgba(0,0,0,0.6),0_0_6px_rgba(255,255,255,0.7)]'
+                      : 'opacity-0'
+                  }`}
+                />
+              );
+            })}
+          </div>
+        ) : (
+          <Dices className="w-7 h-7 text-white/85 drop-shadow" />
+        )}
+      </div>
+      {label && (
+        <span className={`text-[10px] font-bold px-2 py-0.5 rounded border ${COLOR_STYLES[color]}`}>
+          {label}
+        </span>
       )}
     </div>
   );
@@ -101,11 +108,104 @@ export function DiceMatchModal({
   currentUid,
   isOwner,
   avatars,
-  onUpdateRoom,
+  onAdvanceAutoRound,
   onCelebrate,
 }: DiceMatchModalProps) {
   const [rolling, setRolling] = useState(false);
   const [historyExpanded, setHistoryExpanded] = useState(false);
+  const celebratedRoomIdRef = useRef<string | null>(null);
+  const advanceRef = useRef(onAdvanceAutoRound);
+  advanceRef.current = onAdvanceAutoRound;
+
+  const isColorMode = (room?.mode || 'classic') === 'color';
+  const canDriveAutoRoll = Boolean(
+    room &&
+      currentUid &&
+      (room.leftPlayer.uid === currentUid || room.rightPlayer?.uid === currentUid || isOwner)
+  );
+
+  // Automatic round roller — zero manual roll buttons
+  useEffect(() => {
+    if (!open || !room) {
+      setRolling(false);
+      return;
+    }
+
+    if (
+      room.status !== 'live' ||
+      !room.rightPlayer ||
+      room.leftScore >= room.firstTo ||
+      room.rightScore >= room.firstTo
+    ) {
+      setRolling(false);
+      return;
+    }
+
+    if (!canDriveAutoRoll) {
+      return;
+    }
+
+    const isPrimaryRoller = currentUid === room.leftPlayer.uid;
+    const preDelayMs = isPrimaryRoller ? 950 : 1750;
+    const animDurationMs = 680;
+
+    let cancelled = false;
+    let rollTimerId: number | undefined;
+
+    const startTimerId = window.setTimeout(() => {
+      if (cancelled) return;
+      setRolling(true);
+      playDiceClatter();
+
+      rollTimerId = window.setTimeout(async () => {
+        if (cancelled) return;
+        try {
+          await advanceRef.current(room);
+        } finally {
+          if (!cancelled) {
+            setRolling(false);
+          }
+        }
+      }, animDurationMs);
+    }, preDelayMs);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(startTimerId);
+      if (rollTimerId !== undefined) window.clearTimeout(rollTimerId);
+    };
+  }, [
+    open,
+    room?.id,
+    room?.status,
+    room?.rounds.length,
+    room?.leftScore,
+    room?.rightScore,
+    room?.rightPlayer?.uid,
+    canDriveAutoRoll,
+    currentUid,
+  ]);
+
+  // Play win/loss sound once when match completes while modal is open
+  useEffect(() => {
+    if (!open || !room || room.status !== 'completed') return;
+    if (celebratedRoomIdRef.current === room.id) return;
+    celebratedRoomIdRef.current = room.id;
+
+    const isParticipant =
+      Boolean(currentUid) &&
+      (room.leftPlayer.uid === currentUid || room.rightPlayer?.uid === currentUid);
+    const userWon =
+      (room.leftScore > room.rightScore && room.leftPlayer.uid === currentUid) ||
+      (room.rightScore > room.leftScore && room.rightPlayer?.uid === currentUid);
+
+    if (isParticipant && !userWon) {
+      playLossThud();
+    } else if (userWon) {
+      playWinFanfare();
+      onCelebrate?.();
+    }
+  }, [open, room?.id, room?.status, room?.leftScore, room?.rightScore, currentUid, onCelebrate]);
 
   if (!room) return null;
 
@@ -118,69 +218,12 @@ export function DiceMatchModal({
       ? room.rounds.length
       : Math.min(room.firstTo * 2, room.rounds.length + 1);
 
-  const canRoll =
-    Boolean(currentUid) &&
-    (room.leftPlayer.uid === currentUid || room.rightPlayer?.uid === currentUid || isOwner);
-
-  const handleRollRound = () => {
-    if (rolling || room.status === 'completed' || !room.rightPlayer || !canRoll) return;
-    setRolling(true);
-    playDiceClatter();
-
-    window.setTimeout(async () => {
-      const l1 = Math.floor(Math.random() * 6) + 1;
-      const l2 = Math.floor(Math.random() * 6) + 1;
-      const r1 = Math.floor(Math.random() * 6) + 1;
-      const r2 = Math.floor(Math.random() * 6) + 1;
-      const leftSum = l1 + l2;
-      const rightSum = r1 + r2;
-
-      const winner: 'left' | 'right' = leftSum >= rightSum ? 'left' : 'right';
-      const newLeftScore = room.leftScore + (winner === 'left' ? 1 : 0);
-      const newRightScore = room.rightScore + (winner === 'right' ? 1 : 0);
-
-      const newRound: DuelRound = {
-        roundNumber: room.rounds.length + 1,
-        rolls: [
-          {
-            rollNumber: 1,
-            leftValues: [l1, l2],
-            rightValues: [r1, r2],
-            winner,
-          },
-        ],
-        roundWinner: winner,
-      };
-
-      const completed = newLeftScore >= room.firstTo || newRightScore >= room.firstTo;
-
-      try {
-        await onUpdateRoom({
-          ...room,
-          leftScore: newLeftScore,
-          rightScore: newRightScore,
-          status: completed ? 'completed' : 'live',
-          rounds: [...room.rounds, newRound],
-        });
-        if (completed) {
-          const userWon =
-            (winner === 'left' && room.leftPlayer.uid === currentUid) ||
-            (winner === 'right' && room.rightPlayer?.uid === currentUid);
-          if (userWon) {
-            playWinFanfare();
-            onCelebrate?.();
-          } else {
-            playLossThud();
-          }
-        }
-      } finally {
-        setRolling(false);
-      }
-    }, 620);
-  };
-
   const leftColors = room.leftPlayer.colors;
   const rightColors: [DiceColor, DiceColor] = room.rightPlayer?.colors || ['Purple', 'Blue'];
+  const arenaColors: [DiceColor, DiceColor, DiceColor] =
+    latestRoll?.rolledColors && latestRoll.rolledColors.length >= 3
+      ? [latestRoll.rolledColors[0], latestRoll.rolledColors[1], latestRoll.rolledColors[2]]
+      : [leftColors[0], rightColors[0], 'Gold'];
 
   return (
     <ModalShell open={open} onClose={onClose} maxWidthClass="max-w-3xl">
@@ -194,51 +237,107 @@ export function DiceMatchModal({
           <X className="w-4 h-4" />
         </button>
 
-        {/* Top 4 3D Pip Dice Slots + Scoreboard */}
-        <div className="pt-2 flex flex-col items-center">
-          <div className="flex items-center gap-2.5 sm:gap-4">
-            <DiceFace
-              value={latestRoll ? latestRoll.leftValues[0] : null}
-              color={leftColors[0]}
-              rolling={rolling}
-              delayMs={0}
-            />
-            <DiceFace
-              value={latestRoll ? latestRoll.leftValues[1] : null}
-              color={leftColors[1]}
-              rolling={rolling}
-              delayMs={70}
-            />
-            <div className="px-1 text-xs font-extrabold text-slate-500 font-display">VS</div>
-            <DiceFace
-              value={latestRoll ? latestRoll.rightValues[0] : null}
-              color={rightColors[0]}
-              rolling={rolling}
-              delayMs={120}
-            />
-            <DiceFace
-              value={latestRoll ? latestRoll.rightValues[1] : null}
-              color={rightColors[1]}
-              rolling={rolling}
-              delayMs={180}
-            />
-          </div>
+        {/* Mode Badge */}
+        <div className="flex items-center justify-center gap-2">
+          <span
+            className={`inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider px-2.5 py-1 rounded-lg border ${
+              isColorMode
+                ? 'bg-purple-500/15 border-purple-500/40 text-purple-300'
+                : 'bg-rose-500/15 border-rose-500/40 text-rose-300'
+            }`}
+          >
+            {isColorMode ? <Palette className="w-3.5 h-3.5" /> : <Dices className="w-3.5 h-3.5" />}
+            <span>{isColorMode ? 'Color Dice Duel · Auto-Roll' : 'Classic Dice Duel · Auto-Roll'}</span>
+          </span>
+        </div>
 
-          {latestRoll && (
-            <div className="flex items-center gap-6 mt-3 text-xs font-mono-num text-slate-400">
-              <span>
-                Left Sum:{' '}
-                <strong className="text-white">
-                  {latestRoll.leftValues[0] + latestRoll.leftValues[1]}
-                </strong>
-              </span>
-              <span>
-                Right Sum:{' '}
-                <strong className="text-white">
-                  {latestRoll.rightValues[0] + latestRoll.rightValues[1]}
-                </strong>
-              </span>
-            </div>
+        {/* Center Dice Stage */}
+        <div className="pt-1 flex flex-col items-center">
+          {isColorMode ? (
+            <>
+              <div className="flex items-center gap-3 sm:gap-5">
+                <DiceFace
+                  value={latestRoll ? latestRoll.leftValues[0] : null}
+                  color={arenaColors[0]}
+                  rolling={rolling}
+                  delayMs={0}
+                  label={latestRoll ? arenaColors[0] : undefined}
+                />
+                <DiceFace
+                  value={latestRoll ? latestRoll.leftValues[1] : null}
+                  color={arenaColors[1]}
+                  rolling={rolling}
+                  delayMs={80}
+                  label={latestRoll ? arenaColors[1] : undefined}
+                />
+                <DiceFace
+                  value={latestRoll ? latestRoll.rightValues[0] : null}
+                  color={arenaColors[2]}
+                  rolling={rolling}
+                  delayMs={160}
+                  label={latestRoll ? arenaColors[2] : undefined}
+                />
+              </div>
+              {latestRoll && (
+                <div className="flex items-center gap-6 mt-3 text-xs font-mono-num text-slate-400">
+                  <span>
+                    {room.leftPlayer.username} Hits:{' '}
+                    <strong className="text-white">{latestRoll.leftHits ?? 0}</strong>
+                  </span>
+                  <span>
+                    {room.rightPlayer?.username || 'Opponent'} Hits:{' '}
+                    <strong className="text-white">{latestRoll.rightHits ?? 0}</strong>
+                  </span>
+                </div>
+              )}
+            </>
+          ) : (
+            <>
+              <div className="flex items-center gap-2.5 sm:gap-4">
+                <DiceFace
+                  value={latestRoll ? latestRoll.leftValues[0] : null}
+                  color={leftColors[0]}
+                  rolling={rolling}
+                  delayMs={0}
+                />
+                <DiceFace
+                  value={latestRoll ? latestRoll.leftValues[1] : null}
+                  color={leftColors[1]}
+                  rolling={rolling}
+                  delayMs={70}
+                />
+                <div className="px-1 text-xs font-extrabold text-slate-500 font-display">VS</div>
+                <DiceFace
+                  value={latestRoll ? latestRoll.rightValues[0] : null}
+                  color={rightColors[0]}
+                  rolling={rolling}
+                  delayMs={120}
+                />
+                <DiceFace
+                  value={latestRoll ? latestRoll.rightValues[1] : null}
+                  color={rightColors[1]}
+                  rolling={rolling}
+                  delayMs={180}
+                />
+              </div>
+
+              {latestRoll && (
+                <div className="flex items-center gap-6 mt-3 text-xs font-mono-num text-slate-400">
+                  <span>
+                    Left Sum:{' '}
+                    <strong className="text-white">
+                      {latestRoll.leftValues[0] + latestRoll.leftValues[1]}
+                    </strong>
+                  </span>
+                  <span>
+                    Right Sum:{' '}
+                    <strong className="text-white">
+                      {latestRoll.rightValues[0] + latestRoll.rightValues[1]}
+                    </strong>
+                  </span>
+                </div>
+              )}
+            </>
           )}
 
           <p className="text-[11px] font-bold tracking-wider text-slate-400 mt-3">
@@ -279,29 +378,32 @@ export function DiceMatchModal({
             </div>
           </div>
 
-          <div className="flex flex-col items-center justify-center">
+          <div className="flex flex-col items-center justify-center text-center">
             {room.status === 'completed' ? (
-              <span className="text-xs font-bold text-emerald-400 uppercase tracking-wider text-center">
-                {room.leftScore >= room.firstTo
-                  ? `${room.leftPlayer.username} Won!`
-                  : `${room.rightPlayer?.username} Won!`}
-              </span>
+              <div className="space-y-1">
+                <span className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-400 uppercase tracking-wider">
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>
+                    {room.leftScore >= room.firstTo
+                      ? `${room.leftPlayer.username} Won!`
+                      : `${room.rightPlayer?.username} Won!`}
+                  </span>
+                </span>
+                <p className="text-[10px] text-slate-500 font-mono-num">
+                  95% Pot Paid · 5% PvP Tax
+                </p>
+              </div>
             ) : room.rightPlayer ? (
-              canRoll ? (
-                <button
-                  type="button"
-                  onClick={handleRollRound}
-                  disabled={rolling}
-                  className="inline-flex items-center gap-2 bg-gradient-to-r from-rose-600 to-rose-500 hover:from-rose-500 hover:to-rose-400 disabled:opacity-60 text-white text-xs font-semibold px-4 py-2.5 rounded-xl transition-all cursor-pointer shadow-lg shadow-rose-950/50"
-                >
-                  <Play className="w-3.5 h-3.5" />
-                  <span>{rolling ? 'Rolling...' : 'Roll Next Round'}</span>
-                </button>
-              ) : (
-                <span className="text-xs text-sky-400 font-semibold">Live Match in Progress</span>
-              )
+              <div className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-sky-500/10 border border-sky-500/30 text-xs font-bold text-sky-300">
+                <span className="w-2 h-2 rounded-full bg-sky-400 animate-ping" />
+                <span>
+                  {rolling
+                    ? `Rolling Round ${currentRoundNumber}...`
+                    : `Auto-Rolling Round ${currentRoundNumber}...`}
+                </span>
+              </div>
             ) : (
-              <span className="text-xs text-slate-400">Waiting for opponent...</span>
+              <span className="text-xs text-slate-400">Waiting for opponent to join...</span>
             )}
           </div>
 
@@ -354,19 +456,26 @@ export function DiceMatchModal({
 
           <div className="px-4 py-2.5 border-t border-slate-800/70 text-xs text-slate-400">
             {room.rounds.length === 0 ? (
-              <p className="text-center py-1">Waiting for first roll</p>
+              <p className="text-center py-1">
+                {room.status === 'live' ? 'Auto-rolling Round 1...' : 'Waiting for opponent'}
+              </p>
             ) : historyExpanded ? (
               <div className="space-y-1.5">
                 {room.rounds.map((rd) => {
-                  const r = rd.rolls[0];
+                  const r = rd.rolls[rd.rolls.length - 1];
                   return (
                     <div
                       key={rd.roundNumber}
                       className="flex items-center justify-between font-mono-num text-[11px] py-1 border-b border-slate-800/50 last:border-0"
                     >
-                      <span>Round {rd.roundNumber}</span>
                       <span>
-                        [{r.leftValues.join('+')}] vs [{r.rightValues.join('+')}]
+                        Round {rd.roundNumber}
+                        {rd.rolls.length > 1 ? ` (${rd.rolls.length} rolls)` : ''}
+                      </span>
+                      <span>
+                        {isColorMode && r.rolledColors
+                          ? `${r.rolledColors.join(' · ')} (${r.leftHits ?? 0}-${r.rightHits ?? 0})`
+                          : `[${r.leftValues.join('+')}] vs [${r.rightValues.join('+')}]`}
                       </span>
                       <span
                         className={
@@ -383,7 +492,9 @@ export function DiceMatchModal({
               </div>
             ) : (
               <p className="text-center font-mono-num">
-                Last roll: [{latestRoll?.leftValues.join('+')}] vs [{latestRoll?.rightValues.join('+')}]
+                {isColorMode && latestRoll?.rolledColors
+                  ? `Last roll: ${latestRoll.rolledColors.join(' · ')} (${latestRoll.leftHits ?? 0} vs ${latestRoll.rightHits ?? 0})`
+                  : `Last roll: [${latestRoll?.leftValues.join('+')}] vs [${latestRoll?.rightValues.join('+')}]`}
               </p>
             )}
           </div>
@@ -396,7 +507,7 @@ export function DiceMatchModal({
             <span className="text-slate-400 shrink-0">Seed commitment:</span>
             <span className="font-mono-num text-slate-300 truncate">{room.seedCommitment}</span>
           </div>
-          <span className="text-emerald-400 font-semibold shrink-0">Locked</span>
+          <span className="text-emerald-400 font-semibold shrink-0">Auto-Roll Locked</span>
         </div>
 
         {/* Bottom 2-Column Wager Showcase */}

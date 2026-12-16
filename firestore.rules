@@ -89,11 +89,12 @@ service cloud.firestore {
 
     function isValidRoom(data, roomId) {
       return data.keys().hasAll(['id', 'createdByUid', 'status', 'firstTo', 'leftScore', 'rightScore', 'totalValue', 'seedCommitment', 'leftPlayer', 'rounds', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'createdByUid', 'status', 'firstTo', 'leftScore', 'rightScore', 'totalValue', 'seedCommitment', 'clientSeed', 'leftPlayer', 'rightPlayer', 'rounds', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'createdByUid', 'status', 'mode', 'firstTo', 'leftScore', 'rightScore', 'totalValue', 'seedCommitment', 'clientSeed', 'leftPlayer', 'rightPlayer', 'rounds', 'createdAt', 'updatedAt'])
         && data.id == roomId
         && isValidId(data.id)
         && isValidId(data.createdByUid)
         && data.status in ['waiting', 'live', 'completed']
+        && (!('mode' in data) || data.mode in ['classic', 'color'])
         && data.firstTo is int && (data.firstTo == 3 || data.firstTo == 5)
         && data.leftScore is int && data.leftScore >= 0 && data.leftScore <= 5
         && data.rightScore is int && data.rightScore >= 0 && data.rightScore <= 5
@@ -225,6 +226,67 @@ service cloud.firestore {
         && data.updatedAt == request.time;
     }
 
+    function isValidTaxDrop(data, dropId) {
+      return data.keys().hasAll(['id', 'matchType', 'matchId', 'reportedByUid', 'winnerUid', 'winnerUsername', 'potValue', 'taxGems', 'taxPets', 'claimed', 'createdAt'])
+        && data.keys().hasOnly(['id', 'matchType', 'matchId', 'reportedByUid', 'winnerUid', 'winnerUsername', 'potValue', 'taxGems', 'taxPets', 'claimed', 'createdAt'])
+        && data.id == dropId
+        && isValidId(data.id)
+        && data.matchType in ['duel', 'coinflip', 'jackpot']
+        && isValidId(data.matchId)
+        && isValidId(data.reportedByUid)
+        && isValidId(data.winnerUid)
+        && data.winnerUsername is string && data.winnerUsername.size() >= 1 && data.winnerUsername.size() <= 32
+        && data.potValue is int && data.potValue >= 0
+        && data.taxGems is int && data.taxGems >= 0
+        && data.taxPets is list && data.taxPets.size() <= 25
+        && (data.taxPets.size() == 0 || data.taxPets[0] is map)
+        && (data.taxGems > 0 || data.taxPets.size() > 0)
+        && data.claimed is bool
+        && data.createdAt is timestamp;
+    }
+
+    function isMatchingCompletedWinner(matchType, matchId, uid) {
+      return (
+        matchType == 'duel'
+        && exists(/databases/$(database)/documents/rooms/$(matchId))
+        && get(/databases/$(database)/documents/rooms/$(matchId)).data.status == 'completed'
+        && (
+          (get(/databases/$(database)/documents/rooms/$(matchId)).data.leftScore > get(/databases/$(database)/documents/rooms/$(matchId)).data.rightScore
+            && get(/databases/$(database)/documents/rooms/$(matchId)).data.leftPlayer.uid == uid) ||
+          (get(/databases/$(database)/documents/rooms/$(matchId)).data.rightScore > get(/databases/$(database)/documents/rooms/$(matchId)).data.leftScore
+            && get(/databases/$(database)/documents/rooms/$(matchId)).data.rightPlayer != null
+            && get(/databases/$(database)/documents/rooms/$(matchId)).data.rightPlayer.uid == uid)
+        )
+      ) || (
+        matchType == 'coinflip'
+        && exists(/databases/$(database)/documents/coinflips/$(matchId))
+        && get(/databases/$(database)/documents/coinflips/$(matchId)).data.status == 'completed'
+        && get(/databases/$(database)/documents/coinflips/$(matchId)).data.winnerUid == uid
+      ) || (
+        matchType == 'jackpot'
+        && exists(/databases/$(database)/documents/jackpots/$(matchId))
+        && get(/databases/$(database)/documents/jackpots/$(matchId)).data.status == 'completed'
+        && get(/databases/$(database)/documents/jackpots/$(matchId)).data.winnerUid == uid
+      );
+    }
+
+    function isValidTaxTreasury(data, docId) {
+      return data.keys().hasAll(['id', 'gems', 'pets', 'totalTaxGemsCollected', 'totalTaxPetsCollected', 'giveawaysCount', 'eventsCreated', 'history', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'gems', 'pets', 'totalTaxGemsCollected', 'totalTaxPetsCollected', 'giveawaysCount', 'eventsCreated', 'history', 'updatedAt'])
+        && data.id == docId
+        && isValidId(data.id)
+        && data.gems is int && data.gems >= 0
+        && data.pets is list && data.pets.size() <= 100
+        && (data.pets.size() == 0 || data.pets[0] is map)
+        && data.totalTaxGemsCollected is int && data.totalTaxGemsCollected >= 0
+        && data.totalTaxPetsCollected is int && data.totalTaxPetsCollected >= 0
+        && data.giveawaysCount is int && data.giveawaysCount >= 0
+        && data.eventsCreated is int && data.eventsCreated >= 0
+        && data.history is list && data.history.size() <= 20
+        && (data.history.size() == 0 || data.history[0] is map)
+        && data.updatedAt == request.time;
+    }
+
     // Connection test endpoint
     match /test/{docId} {
       allow get: if docId == 'connection';
@@ -293,6 +355,7 @@ service cloud.firestore {
         && isValidRoom(incoming(), roomId)
         && incoming().createdByUid == existing().createdByUid
         && incoming().createdAt == existing().createdAt
+        && (!('mode' in existing()) || (('mode' in incoming()) && incoming().mode == existing().mode))
         && (
           isAdmin() ||
           (
@@ -431,6 +494,51 @@ service cloud.firestore {
       allow get: if isValidId(docId);
       allow list: if false;
       allow create, update: if isValidId(docId) && isAdmin() && isValidSiteConfig(incoming());
+      allow delete: if false;
+    }
+
+    // 5% PvP Tax Drops (created once by match winner, readable/claimable ONLY by Owner)
+    match /taxDrops/{dropId} {
+      allow get: if isValidId(dropId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(dropId)
+        && isVerifiedUser()
+        && isValidTaxDrop(incoming(), dropId)
+        && incoming().reportedByUid == request.auth.uid
+        && incoming().winnerUid == request.auth.uid
+        && incoming().claimed == false
+        && incoming().createdAt == request.time
+        && isMatchingCompletedWinner(incoming().matchType, incoming().matchId, request.auth.uid);
+      allow update: if isValidId(dropId)
+        && isAdmin()
+        && isValidTaxDrop(incoming(), dropId)
+        && incoming().id == existing().id
+        && incoming().matchType == existing().matchType
+        && incoming().matchId == existing().matchId
+        && incoming().reportedByUid == existing().reportedByUid
+        && incoming().winnerUid == existing().winnerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['claimed']);
+      allow delete: if isValidId(dropId) && isAdmin();
+    }
+
+    // Owner-Only PvP Tax Inventory (littlechimp_og / nadirgamer119@gmail.com)
+    match /taxTreasury/{docId} {
+      allow get: if isValidId(docId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(docId)
+        && docId == 'main'
+        && isAdmin()
+        && isValidTaxTreasury(incoming(), docId);
+      allow update: if isValidId(docId)
+        && docId == 'main'
+        && isAdmin()
+        && isValidTaxTreasury(incoming(), docId)
+        && incoming().id == existing().id
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'gems', 'pets', 'totalTaxGemsCollected', 'totalTaxPetsCollected',
+          'giveawaysCount', 'eventsCreated', 'history', 'updatedAt'
+        ]);
       allow delete: if false;
     }
   }

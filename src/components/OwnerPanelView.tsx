@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeftRight,
   Bot,
+  Check,
   CheckCircle2,
   Crown,
   ExternalLink,
@@ -9,19 +10,23 @@ import {
   Gift,
   Lock,
   Megaphone,
+  PartyPopper,
   Plus,
   RefreshCw,
   Search,
   Server,
   ShieldCheck,
+  Shuffle,
   Trash2,
   Users,
+  Vault,
 } from 'lucide-react';
 import type {
   DiceRoom,
   DiscordBotStatus,
   PetItem,
   SiteConfig,
+  TaxTreasuryState,
   TradeRequest,
   UserProfile,
 } from '../types';
@@ -37,11 +42,20 @@ interface OwnerPanelViewProps {
   allUsers: UserProfile[];
   allTrades: TradeRequest[];
   siteConfig: SiteConfig;
+  taxTreasury: TaxTreasuryState;
   getFirebaseToken?: () => Promise<string | null>;
   onUpdateSiteConfig: (next: SiteConfig) => Promise<void>;
   onProcessTrade: (trade: TradeRequest, action: 'in_trade' | 'completed' | 'declined') => Promise<void>;
   onAdjustUserGems: (targetUid: string, delta: number, reason: string) => Promise<void>;
   onSpawnPetForUser: (targetUid: string, pet: PetItem) => Promise<void>;
+  onTakeTaxToOwner: (gems: number, petIds: string[]) => Promise<void>;
+  onGiveawayFromTax: (
+    targetUid: string,
+    gems: number,
+    petIds: string[],
+    announce: boolean
+  ) => Promise<void>;
+  onCreateTaxEvent: (code: string, eventTitle: string, gemAmount: number) => Promise<void>;
   onBroadcastChat: (text: string) => Promise<void>;
   onClearChat: () => Promise<void>;
   onDeleteRoom: (roomId: string) => Promise<void>;
@@ -57,11 +71,15 @@ export function OwnerPanelView({
   allUsers,
   allTrades,
   siteConfig,
+  taxTreasury,
   getFirebaseToken,
   onUpdateSiteConfig,
   onProcessTrade,
   onAdjustUserGems,
   onSpawnPetForUser,
+  onTakeTaxToOwner,
+  onGiveawayFromTax,
+  onCreateTaxEvent,
   onBroadcastChat,
   onClearChat,
   onDeleteRoom,
@@ -84,6 +102,18 @@ export function OwnerPanelView({
   const [botStatus, setBotStatus] = useState<DiscordBotStatus | null>(null);
   const [botLoading, setBotLoading] = useState(false);
   const [botUpdating, setBotUpdating] = useState(false);
+
+  // Tax Inventory state (littlechimp_og only)
+  const [taxTab, setTaxTab] = useState<'take' | 'giveaway' | 'event'>('take');
+  const [taxGemsInput, setTaxGemsInput] = useState('0');
+  const [selectedTaxPetIds, setSelectedTaxPetIds] = useState<string[]>([]);
+  const [giveawayTargetUid, setGiveawayTargetUid] = useState(user.uid);
+  const [giveawayAnnounce, setGiveawayAnnounce] = useState(true);
+  const [eventTitleInput, setEventTitleInput] = useState('99flip Tax Drop Event');
+  const [eventCodeInput, setEventCodeInput] = useState('');
+  const [eventGemsInput, setEventGemsInput] = useState('1000000');
+  const [taxBusy, setTaxBusy] = useState(false);
+  const [taxNotice, setTaxNotice] = useState<string | null>(null);
 
   const loadDiscordBotStatus = useCallback(async () => {
     if (!getFirebaseToken) return;
@@ -120,6 +150,13 @@ export function OwnerPanelView({
   useEffect(() => {
     void loadDiscordBotStatus();
   }, [loadDiscordBotStatus]);
+
+  useEffect(() => {
+    if (allUsers.length > 0 && !allUsers.some((u) => u.uid === giveawayTargetUid)) {
+      const nonOwner = allUsers.find((u) => u.uid !== user.uid);
+      setGiveawayTargetUid(nonOwner?.uid || allUsers[0].uid);
+    }
+  }, [allUsers, giveawayTargetUid, user.uid]);
 
   const handleToggleTicketVisibility = async () => {
     if (!getFirebaseToken || !botStatus) return;
@@ -158,6 +195,77 @@ export function OwnerPanelView({
   );
 
   const selectedTarget = allUsers.find((u) => u.uid === targetUid) || user;
+
+  const taxPetRapTotal = useMemo(
+    () => taxTreasury.pets.reduce((sum, p) => sum + (Number(p.value) || 0), 0),
+    [taxTreasury.pets]
+  );
+
+  const toggleTaxPet = (id: string) => {
+    setSelectedTaxPetIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
+  };
+
+  const handlePickRandomWinner = () => {
+    const pool = allUsers.filter((u) => u.uid !== user.uid);
+    const candidates = pool.length > 0 ? pool : allUsers;
+    if (candidates.length === 0) return;
+    const picked = candidates[Math.floor(Math.random() * candidates.length)];
+    setGiveawayTargetUid(picked.uid);
+  };
+
+  const handleTakeTaxSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (taxBusy) return;
+    const gemsAmt = Math.max(0, Math.min(taxTreasury.gems, Math.round(Number(taxGemsInput) || 0)));
+    const validPetIds = selectedTaxPetIds.filter((id) => taxTreasury.pets.some((p) => p.id === id));
+    if (gemsAmt <= 0 && validPetIds.length === 0) return;
+    setTaxBusy(true);
+    try {
+      await onTakeTaxToOwner(gemsAmt, validPetIds);
+      setTaxGemsInput('0');
+      setSelectedTaxPetIds([]);
+      setTaxNotice(`Transferred ${formatGems(gemsAmt)} Gems & ${validPetIds.length} Pet(s) to your Vault.`);
+    } finally {
+      setTaxBusy(false);
+    }
+  };
+
+  const handleGiveawaySubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (taxBusy || !giveawayTargetUid) return;
+    const gemsAmt = Math.max(0, Math.min(taxTreasury.gems, Math.round(Number(taxGemsInput) || 0)));
+    const validPetIds = selectedTaxPetIds.filter((id) => taxTreasury.pets.some((p) => p.id === id));
+    if (gemsAmt <= 0 && validPetIds.length === 0) return;
+    setTaxBusy(true);
+    try {
+      await onGiveawayFromTax(giveawayTargetUid, gemsAmt, validPetIds, giveawayAnnounce);
+      const winner = allUsers.find((u) => u.uid === giveawayTargetUid);
+      setTaxGemsInput('0');
+      setSelectedTaxPetIds([]);
+      setTaxNotice(`Sent giveaway to @${winner?.username || 'Player'} from Tax Inventory!`);
+    } finally {
+      setTaxBusy(false);
+    }
+  };
+
+  const handleCreateEventSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (taxBusy) return;
+    const code = eventCodeInput.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+    const title = eventTitleInput.trim() || '99flip Tax Event';
+    const gemsAmt = Math.max(0, Math.min(taxTreasury.gems, Math.round(Number(eventGemsInput) || 0)));
+    if (!code || gemsAmt <= 0) return;
+    setTaxBusy(true);
+    try {
+      await onCreateTaxEvent(code, title, gemsAmt);
+      setEventCodeInput('');
+      setTaxNotice(`Event "${title}" launched! Promo code ${code} (${formatGems(gemsAmt)} Gems) funded from Tax Inventory.`);
+    } finally {
+      setTaxBusy(false);
+    }
+  };
 
   const handleCustomGemSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -210,7 +318,7 @@ export function OwnerPanelView({
             </h1>
             <p className="text-xs text-slate-400">
               Signed in as <strong className="text-amber-300">@{user.username}</strong> · Level 0
-              · Live Cloud Economy &amp; Trade Queue
+              · 100% PvP Tax Vault &amp; Trade Queue
             </p>
           </div>
         </div>
@@ -226,6 +334,302 @@ export function OwnerPanelView({
           </div>
         </div>
       </div>
+
+      {/* Owner-Only PvP Tax Inventory (littlechimp_og) */}
+      <section className="rounded-2xl bg-[#101724] border border-emerald-500/40 p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-emerald-500/15 border border-emerald-500/40 flex items-center justify-center">
+              <Vault className="w-5 h-5 text-emerald-400" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <h2 className="font-display text-base font-bold text-white">
+                  PvP Tax Inventory
+                </h2>
+                <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/40 text-amber-300">
+                  <Lock className="w-2.5 h-2.5" />
+                  littlechimp_og Only
+                </span>
+              </div>
+              <p className="text-xs text-slate-400">
+                5% PvP fee from all Dice Duels, Coinflips, and Jackpots collects here. Take to your vault, host a giveaway, or fund a community event.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-4 font-mono-num text-right">
+            <div>
+              <p className="text-[10px] uppercase text-emerald-400 font-bold">Tax Gems</p>
+              <p className="text-base font-extrabold text-white">{formatGems(taxTreasury.gems)}</p>
+            </div>
+            <div>
+              <p className="text-[10px] uppercase text-amber-300 font-bold">
+                Taxed Pets ({taxTreasury.pets.length})
+              </p>
+              <p className="text-base font-extrabold text-white">{formatGems(taxPetRapTotal)}</p>
+            </div>
+          </div>
+        </div>
+
+        {/* Lifetime Stats Strip */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+          <div className="rounded-xl bg-[#080c14] border border-slate-800 px-3 py-2">
+            <span className="text-[10px] uppercase text-slate-400">Total Tax Gems</span>
+            <p className="font-mono-num font-bold text-emerald-400 mt-0.5">
+              {formatGems(taxTreasury.totalTaxGemsCollected)}
+            </p>
+          </div>
+          <div className="rounded-xl bg-[#080c14] border border-slate-800 px-3 py-2">
+            <span className="text-[10px] uppercase text-slate-400">Total Tax Pets</span>
+            <p className="font-mono-num font-bold text-white mt-0.5">
+              {taxTreasury.totalTaxPetsCollected}
+            </p>
+          </div>
+          <div className="rounded-xl bg-[#080c14] border border-slate-800 px-3 py-2">
+            <span className="text-[10px] uppercase text-slate-400">Giveaways Sent</span>
+            <p className="font-mono-num font-bold text-sky-400 mt-0.5">
+              {taxTreasury.giveawaysCount}
+            </p>
+          </div>
+          <div className="rounded-xl bg-[#080c14] border border-slate-800 px-3 py-2">
+            <span className="text-[10px] uppercase text-slate-400">Events Funded</span>
+            <p className="font-mono-num font-bold text-amber-300 mt-0.5">
+              {taxTreasury.eventsCreated}
+            </p>
+          </div>
+        </div>
+
+        {/* Taxed Pets Picker */}
+        {taxTreasury.pets.length > 0 && (
+          <div className="space-y-2">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-semibold text-slate-300">
+                Select Taxed Pets ({selectedTaxPetIds.length} selected)
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setSelectedTaxPetIds(taxTreasury.pets.map((p) => p.id))}
+                  className="text-sky-400 hover:text-sky-300 font-semibold cursor-pointer"
+                >
+                  Select All
+                </button>
+                <span className="text-slate-600">·</span>
+                <button
+                  type="button"
+                  onClick={() => setSelectedTaxPetIds([])}
+                  className="text-slate-400 hover:text-white font-semibold cursor-pointer"
+                >
+                  Clear
+                </button>
+              </div>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2 max-h-40 overflow-y-auto pr-1">
+              {taxTreasury.pets.map((pet) => {
+                const picked = selectedTaxPetIds.includes(pet.id);
+                return (
+                  <button
+                    key={pet.id}
+                    type="button"
+                    onClick={() => toggleTaxPet(pet.id)}
+                    className={`p-2 rounded-xl border text-left flex items-center gap-2 cursor-pointer transition-colors ${
+                      picked
+                        ? 'bg-emerald-500/15 border-emerald-500 text-white'
+                        : 'bg-[#080c14] border-slate-800 text-slate-300 hover:border-slate-600'
+                    }`}
+                  >
+                    <PetThumbnail pet={pet} sizeClass="w-8 h-8" />
+                    <div className="min-w-0 flex-1">
+                      <p className="text-[11px] font-semibold truncate">{pet.name}</p>
+                      <p className="font-mono-num text-[10px] text-amber-300">
+                        {formatGems(pet.value)}
+                      </p>
+                    </div>
+                    {picked && <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Action Mode Tabs */}
+        <div className="flex flex-wrap items-center gap-2 border-t border-slate-800 pt-3">
+          {(
+            [
+              { id: 'take', label: 'Take to My Vault', icon: Vault },
+              { id: 'giveaway', label: 'Giveaway to Player', icon: Gift },
+              { id: 'event', label: 'Make Event / Drop', icon: PartyPopper },
+            ] as const
+          ).map((t) => {
+            const Icon = t.icon;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => {
+                  setTaxTab(t.id);
+                  setTaxNotice(null);
+                }}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold border cursor-pointer transition-colors ${
+                  taxTab === t.id
+                    ? 'bg-emerald-500/20 border-emerald-500 text-emerald-300'
+                    : 'bg-[#080c14] border-slate-800 text-slate-400 hover:text-white'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5" />
+                <span>{t.label}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        {taxTab === 'take' && (
+          <form onSubmit={handleTakeTaxSubmit} className="grid grid-cols-1 sm:grid-cols-[1fr_auto_auto] gap-2.5 items-center">
+            <input
+              type="number"
+              min={0}
+              max={taxTreasury.gems}
+              value={taxGemsInput}
+              onChange={(e) => setTaxGemsInput(e.target.value)}
+              placeholder="Tax Gems to take..."
+              className="bg-[#080c14] border border-slate-700 rounded-xl px-3.5 py-2.5 text-xs font-mono-num text-white focus:outline-none focus:border-emerald-500"
+            />
+            <button
+              type="button"
+              onClick={() => setTaxGemsInput(String(taxTreasury.gems))}
+              className="px-3 py-2.5 rounded-xl bg-[#080c14] border border-slate-700 text-xs font-bold text-slate-300 hover:text-white cursor-pointer"
+            >
+              Max Gems
+            </button>
+            <button
+              type="submit"
+              disabled={taxBusy || (Number(taxGemsInput) <= 0 && selectedTaxPetIds.length === 0)}
+              className="bg-emerald-600 hover:bg-emerald-500 disabled:opacity-45 text-white text-xs font-bold px-4 py-2.5 rounded-xl cursor-pointer"
+            >
+              Take to My Vault
+            </button>
+          </form>
+        )}
+
+        {taxTab === 'giveaway' && (
+          <form onSubmit={handleGiveawaySubmit} className="space-y-3">
+            <div className="grid grid-cols-1 sm:grid-cols-[1fr_auto] gap-2.5">
+              <select
+                value={giveawayTargetUid}
+                onChange={(e) => setGiveawayTargetUid(e.target.value)}
+                className="bg-[#080c14] border border-slate-700 rounded-xl px-3 py-2.5 text-xs text-white focus:outline-none focus:border-emerald-500"
+              >
+                {allUsers.length === 0 ? (
+                  <option value={user.uid}>@{user.username}</option>
+                ) : (
+                  allUsers.map((u) => (
+                    <option key={`gw-${u.uid}`} value={u.uid}>
+                      @{u.username} — {formatGems(u.gems)} Gems
+                    </option>
+                  ))
+                )}
+              </select>
+              <button
+                type="button"
+                onClick={handlePickRandomWinner}
+                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-sky-600/20 border border-sky-500/40 text-sky-300 text-xs font-bold hover:bg-sky-600/30 cursor-pointer"
+              >
+                <Shuffle className="w-3.5 h-3.5" />
+                <span>Pick Random Player</span>
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-[1fr_auto_auto] gap-2.5 items-center">
+              <input
+                type="number"
+                min={0}
+                max={taxTreasury.gems}
+                value={taxGemsInput}
+                onChange={(e) => setTaxGemsInput(e.target.value)}
+                placeholder="Tax Gems to giveaway..."
+                className="bg-[#080c14] border border-slate-700 rounded-xl px-3.5 py-2.5 text-xs font-mono-num text-white focus:outline-none focus:border-emerald-500"
+              />
+              <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer select-none px-2">
+                <input
+                  type="checkbox"
+                  checked={giveawayAnnounce}
+                  onChange={(e) => setGiveawayAnnounce(e.target.checked)}
+                  className="rounded border-slate-700 bg-[#080c14]"
+                />
+                <span>Announce in Chat</span>
+              </label>
+              <button
+                type="submit"
+                disabled={taxBusy || (Number(taxGemsInput) <= 0 && selectedTaxPetIds.length === 0)}
+                className="bg-[#e11d48] hover:bg-[#f43f5e] disabled:opacity-45 text-white text-xs font-bold px-4 py-2.5 rounded-xl cursor-pointer"
+              >
+                Send Giveaway
+              </button>
+            </div>
+          </form>
+        )}
+
+        {taxTab === 'event' && (
+          <form onSubmit={handleCreateEventSubmit} className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
+            <input
+              type="text"
+              value={eventTitleInput}
+              onChange={(e) => setEventTitleInput(e.target.value)}
+              placeholder="Event Name (e.g. Friday Drop)"
+              className="bg-[#080c14] border border-slate-700 rounded-xl px-3 py-2.5 text-xs text-white focus:outline-none focus:border-amber-500"
+            />
+            <input
+              type="text"
+              value={eventCodeInput}
+              onChange={(e) => setEventCodeInput(e.target.value)}
+              placeholder="Event Code (e.g. TAXDROP)"
+              className="bg-[#080c14] border border-slate-700 rounded-xl px-3 py-2.5 text-xs uppercase text-white focus:outline-none focus:border-amber-500"
+            />
+            <input
+              type="number"
+              min={1}
+              max={taxTreasury.gems}
+              value={eventGemsInput}
+              onChange={(e) => setEventGemsInput(e.target.value)}
+              placeholder="Tax Gems Amount"
+              className="bg-[#080c14] border border-slate-700 rounded-xl px-3 py-2.5 text-xs font-mono-num text-white focus:outline-none focus:border-amber-500"
+            />
+            <button
+              type="submit"
+              disabled={taxBusy || taxTreasury.gems <= 0 || !eventCodeInput.trim()}
+              className="bg-amber-500 hover:bg-amber-400 disabled:opacity-45 text-slate-950 text-xs font-bold px-4 py-2.5 rounded-xl cursor-pointer"
+            >
+              Launch Event Drop
+            </button>
+          </form>
+        )}
+
+        {taxNotice && (
+          <p className="text-xs text-emerald-400 font-medium">{taxNotice}</p>
+        )}
+
+        {taxTreasury.history.length > 0 && (
+          <div className="pt-2 border-t border-slate-800 space-y-1">
+            <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+              Recent Tax Actions
+            </p>
+            {taxTreasury.history.slice(0, 4).map((h) => (
+              <div
+                key={h.id}
+                className="flex items-center justify-between text-[11px] text-slate-300 bg-[#080c14] rounded-lg px-3 py-1.5"
+              >
+                <span className="truncate">{h.summary}</span>
+                <span className="font-mono-num text-emerald-400 shrink-0 ml-2">
+                  {h.gemsDelta > 0 ? formatGems(h.gemsDelta) : ''}
+                  {h.petsCount > 0 ? ` · ${h.petsCount} pet(s)` : ''}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
 
       {/* API & Secrets Diagnostics */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">

@@ -1,198 +1,238 @@
-import type { CoinSide, PetItem } from '../types';
+import type {
+  DiceColor,
+  DuelRound,
+  DuelRoundRoll,
+  JackpotEntry,
+  PetItem,
+} from '../types';
 
-export interface PracticeDiceRound {
-  roundNumber: number;
-  leftRolls: [number, number];
-  rightRolls: [number, number];
-  leftTotal: number;
-  rightTotal: number;
-  winner: 'left' | 'right' | 'tie';
+export const PVP_TAX_RATE = 0.05; // 5% PvP fee → Owner-only Tax Inventory
+
+export const DICE_COLORS: readonly DiceColor[] = [
+  'Red',
+  'Green',
+  'Purple',
+  'Blue',
+  'Gold',
+  'Cyan',
+] as const;
+
+export interface PvpTaxSplit {
+  winnerGems: number;
+  taxGems: number;
+  winnerPets: PetItem[];
+  taxPets: PetItem[];
+  totalPotValue: number;
+  taxValue: number;
 }
 
-export const PRACTICE_STORAGE_KEY = 'ps99flip_practice_bank_v1';
-export const DEFAULT_PRACTICE_GEMS = 250_000_000; // 250M Practice Gems sandbox
-export const REFILL_PRACTICE_THRESHOLD = 10_000_000;
+/**
+ * Computes PvP winnings payout and 5% house tax split for a completed PvP match.
+ * Zero house bets: the site only collects the PvP tax into the Owner-only Tax Inventory.
+ */
+export function computePvpTaxSplit(
+  totalGemPot: number,
+  allPetPot: PetItem[],
+  taxRate: number = PVP_TAX_RATE
+): PvpTaxSplit {
+  const safeGems = Math.max(0, Math.round(Number(totalGemPot) || 0));
+  const safeRate = Math.min(0.2, Math.max(0, taxRate));
+  const petsValue = allPetPot.reduce((acc, p) => acc + Math.max(0, Math.round(p.value || 0)), 0);
+  const totalPotValue = safeGems + petsValue;
 
-export interface PracticeBankState {
-  gems: number;
-  played: number;
-  won: number;
-  lost: number;
-  biggestWin: number;
-  netProfit: number;
-}
+  const taxGems = safeGems > 0 ? Math.floor(safeGems * safeRate) : 0;
+  const winnerGems = Math.max(0, safeGems - taxGems);
 
-export function createInitialPracticeBank(): PracticeBankState {
-  return {
-    gems: DEFAULT_PRACTICE_GEMS,
-    played: 0,
-    won: 0,
-    lost: 0,
-    biggestWin: 0,
-    netProfit: 0,
-  };
-}
+  let winnerPets = [...allPetPot];
+  const taxPets: PetItem[] = [];
 
-export function loadPracticeBank(storage?: Pick<Storage, 'getItem'> | null): PracticeBankState {
-  const fallback = createInitialPracticeBank();
-  if (!storage) return fallback;
-  try {
-    const raw = storage.getItem(PRACTICE_STORAGE_KEY);
-    if (!raw) return fallback;
-    const parsed = JSON.parse(raw) as Partial<PracticeBankState>;
-    return {
-      gems: Math.max(0, Math.round(Number(parsed.gems) || 0)),
-      played: Math.max(0, Math.round(Number(parsed.played) || 0)),
-      won: Math.max(0, Math.round(Number(parsed.won) || 0)),
-      lost: Math.max(0, Math.round(Number(parsed.lost) || 0)),
-      biggestWin: Math.max(0, Math.round(Number(parsed.biggestWin) || 0)),
-      netProfit: Math.round(Number(parsed.netProfit) || 0),
-    };
-  } catch {
-    return fallback;
-  }
-}
-
-export function savePracticeBank(
-  state: PracticeBankState,
-  storage?: Pick<Storage, 'setItem'> | null
-): void {
-  if (!storage) return;
-  try {
-    storage.setItem(PRACTICE_STORAGE_KEY, JSON.stringify(state));
-  } catch {
-    // Ignore storage quota errors
-  }
-}
-
-export function settlePracticeMatch(
-  bank: PracticeBankState,
-  wager: number,
-  payout: number
-): PracticeBankState {
-  const safeWager = Math.max(0, Math.round(wager));
-  const safePayout = Math.max(0, Math.round(payout));
-  const net = safePayout - safeWager;
-  const didWin = safePayout > safeWager;
-  const didLose = safePayout < safeWager;
-  return {
-    gems: Math.max(0, bank.gems - safeWager + safePayout),
-    played: bank.played + 1,
-    won: bank.won + (didWin ? 1 : 0),
-    lost: bank.lost + (didLose ? 1 : 0),
-    biggestWin: didWin ? Math.max(bank.biggestWin, net) : bank.biggestWin,
-    netProfit: bank.netProfit + net,
-  };
-}
-
-export function rollPracticeDicePair(rng: () => number = Math.random): {
-  left1: number;
-  left2: number;
-  right1: number;
-  right2: number;
-  round: PracticeDiceRound;
-} {
-  const d = () => Math.min(6, Math.max(1, Math.floor(rng() * 6) + 1));
-  const left1 = d();
-  const left2 = d();
-  const right1 = d();
-  const right2 = d();
-  const leftTotal = left1 + left2;
-  const rightTotal = right1 + right2;
-  const winner: PracticeDiceRound['winner'] =
-    leftTotal > rightTotal ? 'left' : rightTotal > leftTotal ? 'right' : 'tie';
-
-  return {
-    left1,
-    left2,
-    right1,
-    right2,
-    round: {
-      roundNumber: 1,
-      leftRolls: [left1, left2],
-      rightRolls: [right1, right2],
-      leftTotal,
-      rightTotal,
-      winner,
-    },
-  };
-}
-
-export function flipPracticeCoin(
-  chosenSide: CoinSide,
-  wager: number,
-  rng: () => number = Math.random
-): {
-  winningSide: CoinSide;
-  won: boolean;
-  payout: number;
-} {
-  const winningSide: CoinSide = rng() < 0.5 ? 'Ruby' : 'Sapphire';
-  const won = winningSide === chosenSide;
-  return {
-    winningSide,
-    won,
-    payout: won ? Math.round(wager) * 2 : 0,
-  };
-}
-
-export interface PracticePotParticipant {
-  uid: string;
-  username: string;
-  color: string;
-  wagerValue: number;
-  isUser: boolean;
-}
-
-export function buildPracticeJackpotField(
-  userName: string,
-  userWager: number,
-  rng: () => number = Math.random
-): PracticePotParticipant[] {
-  const safeUserWager = Math.max(1_000, Math.round(userWager));
-  const bots = [
-    { uid: 'bot-titanic', username: 'TitanicVault', color: '#f43f5e' },
-    { uid: 'bot-huge', username: 'HugeHunter99', color: '#38bdf8' },
-    { uid: 'bot-clover', username: 'CloverAxolotl', color: '#f59e0b' },
-  ];
-
-  const multipliers = [0.65 + rng() * 0.75, 0.5 + rng() * 0.85, 0.4 + rng() * 0.9];
-  const botEntries: PracticePotParticipant[] = bots.map((bot, idx) => ({
-    uid: bot.uid,
-    username: bot.username,
-    color: bot.color,
-    wagerValue: Math.max(1_000, Math.round(safeUserWager * multipliers[idx])),
-    isUser: false,
-  }));
-
-  return [
-    {
-      uid: 'practice-you',
-      username: userName || 'You',
-      color: '#10b981',
-      wagerValue: safeUserWager,
-      isUser: true,
-    },
-    ...botEntries,
-  ];
-}
-
-export function drawWeightedJackpotWinner(
-  participants: PracticePotParticipant[],
-  rng: () => number = Math.random
-): { winner: PracticePotParticipant; totalPot: number } {
-  const totalPot = participants.reduce((acc, p) => acc + Math.max(0, p.wagerValue), 0);
-  if (participants.length === 0) {
-    throw new Error('Cannot draw winner from empty participant list.');
-  }
-  let ticket = rng() * totalPot;
-  for (const p of participants) {
-    ticket -= Math.max(0, p.wagerValue);
-    if (ticket <= 0) {
-      return { winner: p, totalPot };
+  const targetTaxValue = Math.floor(totalPotValue * safeRate);
+  if (taxGems < targetTaxValue && allPetPot.length >= 3 && totalPotValue > 0) {
+    let minIdx = -1;
+    let minVal = Number.POSITIVE_INFINITY;
+    for (let i = 0; i < allPetPot.length; i++) {
+      const v = Math.max(0, Math.round(allPetPot[i].value || 0));
+      if (v > 0 && v < minVal) {
+        minVal = v;
+        minIdx = i;
+      }
+    }
+    const maxSinglePetTax = Math.floor(totalPotValue * 0.12);
+    if (minIdx !== -1 && minVal <= maxSinglePetTax) {
+      taxPets.push(allPetPot[minIdx]);
+      winnerPets = allPetPot.filter((_, idx) => idx !== minIdx);
     }
   }
-  return { winner: participants[participants.length - 1], totalPot };
+
+  const taxValue = taxGems + taxPets.reduce((acc, p) => acc + Math.max(0, Math.round(p.value || 0)), 0);
+  return {
+    winnerGems,
+    taxGems,
+    winnerPets,
+    taxPets,
+    totalPotValue,
+    taxValue,
+  };
+}
+
+function rollDiePip(rng: () => number): number {
+  return Math.min(6, Math.max(1, Math.floor(rng() * 6) + 1));
+}
+
+function rollDieColor(rng: () => number): DiceColor {
+  const idx = Math.min(DICE_COLORS.length - 1, Math.max(0, Math.floor(rng() * DICE_COLORS.length)));
+  return DICE_COLORS[idx];
+}
+
+export function pickRemainingColors(taken: readonly DiceColor[]): [DiceColor, DiceColor] {
+  const takenSet = new Set(taken);
+  const avail = DICE_COLORS.filter((c) => !takenSet.has(c));
+  if (avail.length >= 2) return [avail[0], avail[1]];
+  if (avail.length === 1) return [avail[0], DICE_COLORS.find((c) => c !== avail[0]) || 'Blue'];
+  return ['Purple', 'Blue'];
+}
+
+/**
+ * Generates one complete auto-rolled Classic Dice Duel round (2v2 highest sum, re-rolls ties).
+ */
+export function rollClassicDuelRound(
+  roundNumber: number,
+  rng: () => number = Math.random
+): DuelRound {
+  const rolls: DuelRoundRoll[] = [];
+  for (let attempt = 1; attempt <= 6; attempt++) {
+    const l1 = rollDiePip(rng);
+    const l2 = rollDiePip(rng);
+    const r1 = rollDiePip(rng);
+    const r2 = rollDiePip(rng);
+    const leftSum = l1 + l2;
+    const rightSum = r1 + r2;
+
+    if (leftSum !== rightSum) {
+      const winner: 'left' | 'right' = leftSum > rightSum ? 'left' : 'right';
+      rolls.push({
+        rollNumber: attempt,
+        leftValues: [l1, l2],
+        rightValues: [r1, r2],
+        winner,
+      });
+      return { roundNumber, rolls, roundWinner: winner };
+    }
+
+    if (attempt < 6) {
+      rolls.push({
+        rollNumber: attempt,
+        leftValues: [l1, l2],
+        rightValues: [r1, r2],
+        winner: 'tie',
+      });
+    } else {
+      const winner: 'left' | 'right' = rng() < 0.5 ? 'left' : 'right';
+      rolls.push({
+        rollNumber: attempt,
+        leftValues: [l1, l2],
+        rightValues: [r1, r2],
+        winner,
+      });
+      return { roundNumber, rolls, roundWinner: winner };
+    }
+  }
+
+  return {
+    roundNumber,
+    rolls,
+    roundWinner: 'left',
+  };
+}
+
+/**
+ * Generates one complete auto-rolled Color Dice Duel round.
+ * Three colored arena dice are rolled each turn; each die matching a player's 2 picked colors
+ * scores 1 hit for that player. Higher hit count wins the round (ties auto-reroll).
+ */
+export function rollColorDuelRound(
+  roundNumber: number,
+  leftColors: readonly DiceColor[],
+  rightColors: readonly DiceColor[],
+  rng: () => number = Math.random
+): DuelRound {
+  const leftSet = new Set(leftColors);
+  const rightSet = new Set(rightColors);
+  const rolls: DuelRoundRoll[] = [];
+
+  for (let attempt = 1; attempt <= 8; attempt++) {
+    const c1 = rollDieColor(rng);
+    const c2 = rollDieColor(rng);
+    const c3 = rollDieColor(rng);
+    const rolledColors: DiceColor[] = [c1, c2, c3];
+
+    const p1 = rollDiePip(rng);
+    const p2 = rollDiePip(rng);
+    const p3 = rollDiePip(rng);
+
+    const leftHits = rolledColors.filter((c) => leftSet.has(c)).length;
+    const rightHits = rolledColors.filter((c) => rightSet.has(c)).length;
+
+    if (leftHits !== rightHits) {
+      const winner: 'left' | 'right' = leftHits > rightHits ? 'left' : 'right';
+      rolls.push({
+        rollNumber: attempt,
+        leftValues: [p1, p2],
+        rightValues: [p3, leftHits],
+        rolledColors,
+        leftHits,
+        rightHits,
+        winner,
+      });
+      return { roundNumber, rolls, roundWinner: winner };
+    }
+
+    if (attempt < 8) {
+      rolls.push({
+        rollNumber: attempt,
+        leftValues: [p1, p2],
+        rightValues: [p3, leftHits],
+        rolledColors,
+        leftHits,
+        rightHits,
+        winner: 'tie',
+      });
+    } else {
+      const winner: 'left' | 'right' = rng() < 0.5 ? 'left' : 'right';
+      rolls.push({
+        rollNumber: attempt,
+        leftValues: [p1, p2],
+        rightValues: [p3, leftHits],
+        rolledColors,
+        leftHits,
+        rightHits,
+        winner,
+      });
+      return { roundNumber, rolls, roundWinner: winner };
+    }
+  }
+
+  return {
+    roundNumber,
+    rolls,
+    roundWinner: 'left',
+  };
+}
+
+export function pickWeightedJackpotWinner(
+  entries: JackpotEntry[],
+  rng: () => number = Math.random
+): JackpotEntry {
+  if (entries.length === 0) {
+    throw new Error('Cannot draw winner from empty Jackpot pot.');
+  }
+  const total = entries.reduce((acc, e) => acc + Math.max(0, e.wagerValue), 0);
+  let ticket = rng() * total;
+  for (const e of entries) {
+    ticket -= Math.max(0, e.wagerValue);
+    if (ticket <= 0) return e;
+  }
+  return entries[entries.length - 1];
 }
 
 export function filterAndSortRapPets(

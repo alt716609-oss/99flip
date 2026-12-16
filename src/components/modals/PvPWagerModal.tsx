@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { AlertCircle, Check, Loader2, Plus } from 'lucide-react';
-import type { CoinSide, PetItem } from '../../types';
+import { AlertCircle, Check, Dices, Loader2, Palette, Plus } from 'lucide-react';
+import type { CoinSide, DiceColor, DiceDuelMode, PetItem } from '../../types';
 import { formatGems } from '../../data/mockData';
+import { DICE_COLORS, pickRemainingColors } from '../../lib/arenaMath';
 import { GemIcon, PetThumbnail } from '../Icons';
 import { ModalShell } from './ModalShell';
 
@@ -14,6 +15,9 @@ interface PvPWagerModalProps {
   inventory: PetItem[];
   gemsAvailable: number;
   showMatchTarget?: boolean;
+  initialDuelMode?: DiceDuelMode;
+  duelModeForJoin?: DiceDuelMode;
+  takenDiceColors?: DiceColor[];
   showSideSelector?: boolean;
   lockedSide?: CoinSide;
   requiredWager?: number; // When joining a Dice Duel or Coinflip, target wager (+/- 10% allowed)
@@ -22,9 +26,20 @@ interface PvPWagerModalProps {
     pets: PetItem[];
     gemAmount: number;
     firstTo: 3 | 5;
+    duelMode: DiceDuelMode;
+    diceColors: [DiceColor, DiceColor];
     side: CoinSide;
   }) => Promise<boolean>;
 }
+
+const CHIP_STYLES: Record<DiceColor, { active: string; dot: string }> = {
+  Red: { active: 'bg-rose-500/20 border-rose-500 text-rose-200', dot: 'bg-rose-500' },
+  Green: { active: 'bg-emerald-500/20 border-emerald-500 text-emerald-200', dot: 'bg-emerald-500' },
+  Purple: { active: 'bg-purple-500/20 border-purple-500 text-purple-200', dot: 'bg-purple-500' },
+  Blue: { active: 'bg-sky-500/20 border-sky-500 text-sky-200', dot: 'bg-sky-500' },
+  Gold: { active: 'bg-amber-500/20 border-amber-500 text-amber-200', dot: 'bg-amber-400' },
+  Cyan: { active: 'bg-cyan-500/20 border-cyan-500 text-cyan-200', dot: 'bg-cyan-400' },
+};
 
 export function PvPWagerModal({
   open,
@@ -35,6 +50,9 @@ export function PvPWagerModal({
   inventory,
   gemsAvailable,
   showMatchTarget = false,
+  initialDuelMode = 'classic',
+  duelModeForJoin,
+  takenDiceColors = [],
   showSideSelector = false,
   lockedSide,
   requiredWager,
@@ -44,6 +62,8 @@ export function PvPWagerModal({
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [gemInput, setGemInput] = useState<string>('0');
   const [firstTo, setFirstTo] = useState<3 | 5>(3);
+  const [duelMode, setDuelMode] = useState<DiceDuelMode>(initialDuelMode);
+  const [diceColors, setDiceColors] = useState<[DiceColor, DiceColor]>(['Red', 'Green']);
   const [side, setSide] = useState<CoinSide>('Ruby');
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -57,15 +77,30 @@ export function PvPWagerModal({
       return;
     }
     setSubmitError(null);
-    // Pre-fill exact Gems match if joining a room and user has enough Gems
-    if (requiredWager && gemsAvailable >= requiredWager && inventory.length === 0) {
-      setGemInput(String(requiredWager));
-    } else if (requiredWager && gemsAvailable >= requiredWager) {
+    setDuelMode(duelModeForJoin || initialDuelMode || 'classic');
+    if (takenDiceColors.length > 0) {
+      setDiceColors(pickRemainingColors(takenDiceColors));
+    } else {
+      setDiceColors(['Red', 'Green']);
+    }
+
+    if (requiredWager && gemsAvailable >= requiredWager) {
       setGemInput(String(requiredWager));
     } else {
       setGemInput('0');
     }
-  }, [open, requiredWager, gemsAvailable, inventory.length]);
+  }, [open, requiredWager, gemsAvailable, initialDuelMode, duelModeForJoin]);
+
+  const showColorPicker =
+    (showMatchTarget && duelMode === 'color') || duelModeForJoin === 'color';
+
+  const handleToggleDiceColor = (color: DiceColor) => {
+    if (takenDiceColors.includes(color)) return;
+    setDiceColors((prev) => {
+      if (prev.includes(color)) return prev; // Always keep 2 colors selected; click a 3rd to cycle oldest out
+      return [prev[1], color];
+    });
+  };
 
   const togglePet = (id: string) => {
     setSelectedIds((prev) =>
@@ -82,7 +117,6 @@ export function PvPWagerModal({
   const parsedGems = Math.max(0, Math.min(gemsAvailable, Math.round(Number(gemInput) || 0)));
   const totalWager = petsValue + parsedGems;
 
-  // For joining a 1v1 PvP room, allow +/-10% range (or minimum 100 Gems)
   const minRequired = requiredWager ? Math.max(1, Math.floor(requiredWager * 0.9)) : 1;
   const maxRequired = requiredWager ? Math.ceil(requiredWager * 1.1) : Number.MAX_SAFE_INTEGER;
   const wagerValid = requiredWager
@@ -98,6 +132,8 @@ export function PvPWagerModal({
         pets: chosenPets,
         gemAmount: parsedGems,
         firstTo,
+        duelMode,
+        diceColors,
         side: lockedSide || side,
       });
       if (ok) {
@@ -125,25 +161,101 @@ export function PvPWagerModal({
             <span>{submitError}</span>
           </div>
         )}
-        {/* Optional Dice Duel Target */}
+
+        {/* Duel Type & Match Target (Creating Dice Duel) */}
         {showMatchTarget && (
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-slate-300">Match Target</span>
-            <div className="flex items-center gap-2">
-              {([3, 5] as const).map((n) => (
+          <div className="space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-slate-300">Duel Mode</span>
+              <div className="flex items-center gap-2">
                 <button
-                  key={n}
                   type="button"
-                  onClick={() => setFirstTo(n)}
-                  className={`px-3.5 py-1.5 rounded-lg text-xs font-bold border cursor-pointer ${
-                    firstTo === n
+                  onClick={() => setDuelMode('classic')}
+                  className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-bold border cursor-pointer ${
+                    duelMode === 'classic'
                       ? 'bg-rose-500/15 border-rose-500 text-rose-300'
-                      : 'bg-[#080c14] border-slate-800 text-slate-400'
+                      : 'bg-[#080c14] border-slate-800 text-slate-400 hover:text-white'
                   }`}
                 >
-                  First to {n}
+                  <Dices className="w-3.5 h-3.5" />
+                  <span>Classic Dice</span>
                 </button>
-              ))}
+                <button
+                  type="button"
+                  onClick={() => setDuelMode('color')}
+                  className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-bold border cursor-pointer ${
+                    duelMode === 'color'
+                      ? 'bg-purple-500/20 border-purple-500 text-purple-200'
+                      : 'bg-[#080c14] border-slate-800 text-slate-400 hover:text-white'
+                  }`}
+                >
+                  <Palette className="w-3.5 h-3.5" />
+                  <span>Color Dice</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-slate-300">Match Target</span>
+              <div className="flex items-center gap-2">
+                {([3, 5] as const).map((n) => (
+                  <button
+                    key={n}
+                    type="button"
+                    onClick={() => setFirstTo(n)}
+                    className={`px-3.5 py-1.5 rounded-lg text-xs font-bold border cursor-pointer ${
+                      firstTo === n
+                        ? 'bg-rose-500/15 border-rose-500 text-rose-300'
+                        : 'bg-[#080c14] border-slate-800 text-slate-400'
+                    }`}
+                  >
+                    First to {n}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Color Dice Duel Color Picker */}
+        {showColorPicker && (
+          <div className="rounded-xl bg-[#080c14] border border-purple-500/30 p-3.5 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-bold text-purple-200">
+                Pick 2 Target Colors
+              </span>
+              <span className="text-[11px] text-slate-400">
+                3 arena dice auto-roll · most color hits wins round
+              </span>
+            </div>
+            <div className="grid grid-cols-3 gap-2">
+              {DICE_COLORS.map((color) => {
+                const isTaken = takenDiceColors.includes(color);
+                const isSelected = diceColors.includes(color);
+                return (
+                  <button
+                    key={color}
+                    type="button"
+                    disabled={isTaken}
+                    onClick={() => handleToggleDiceColor(color)}
+                    className={`flex items-center justify-between px-3 py-2 rounded-lg border text-xs font-bold transition-all cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
+                      isSelected
+                        ? CHIP_STYLES[color].active
+                        : 'bg-[#101724] border-slate-800 text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <span className={`w-2.5 h-2.5 rounded-full ${CHIP_STYLES[color].dot}`} />
+                      <span>{color}</span>
+                    </span>
+                    {isTaken ? (
+                      <span className="text-[9px] uppercase text-slate-500">Taken</span>
+                    ) : isSelected ? (
+                      <Check className="w-3.5 h-3.5" />
+                    ) : null}
+                  </button>
+                );
+              })}
             </div>
           </div>
         )}
@@ -307,7 +419,9 @@ export function PvPWagerModal({
         {/* Footer Total & Submit */}
         <div className="flex items-center justify-between pt-3 border-t border-slate-800">
           <div>
-            <p className="text-[11px] text-slate-400">Total Wager</p>
+            <p className="text-[11px] text-slate-400">
+              Total Wager <span className="text-slate-500">· 5% PvP Tax on Pot</span>
+            </p>
             <div className="flex items-center gap-1.5 font-mono-num text-base font-bold text-white">
               <GemIcon className="w-4 h-4" />
               <span>{formatGems(totalWager)}</span>

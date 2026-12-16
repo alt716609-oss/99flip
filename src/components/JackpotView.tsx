@@ -1,15 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Bot, Clock, Crown, Lock, Play, Plus, RefreshCw, Sparkles, Users } from 'lucide-react';
+import { Clock, Crown, Lock, Play, Plus, ShieldCheck, Sparkles, Users } from 'lucide-react';
 import type { JackpotRound, UserProfile } from '../types';
 import { formatGems } from '../data/mockData';
-import {
-  DEFAULT_PRACTICE_GEMS,
-  REFILL_PRACTICE_THRESHOLD,
-  buildPracticeJackpotField,
-  drawWeightedJackpotWinner,
-  type PracticeBankState,
-  type PracticePotParticipant,
-} from '../lib/arenaMath';
 import { playClick, playCoinTick, playWinFanfare } from '../lib/soundFx';
 import { AvatarImage, GemIcon, PetThumbnail } from './Icons';
 
@@ -18,9 +10,6 @@ interface JackpotViewProps {
   recentRounds: JackpotRound[];
   user: UserProfile | null;
   avatars: Record<number, string>;
-  practiceBank: PracticeBankState;
-  onSettlePractice: (wager: number, payout: number) => void;
-  onRefillPractice: () => void;
   onJoinPot: () => void;
   onFinalizeRound: (round: JackpotRound) => Promise<void>;
   onCelebrate?: () => void;
@@ -33,8 +22,6 @@ interface TapeTile {
   userId: number;
   color: string;
 }
-
-const PRESET_POT_WAGERS = [1_000_000, 5_000_000, 15_000_000, 30_000_000];
 
 function buildSpinTape(
   participants: Array<{
@@ -77,9 +64,6 @@ export function JackpotView({
   recentRounds,
   user,
   avatars,
-  practiceBank,
-  onSettlePractice,
-  onRefillPractice,
   onJoinPot,
   onFinalizeRound,
   onCelebrate,
@@ -92,17 +76,6 @@ export function JackpotView({
   const [spinRound, setSpinRound] = useState<JackpotRound | null>(null);
   const [spinTape, setSpinTape] = useState<TapeTile[]>([]);
   const [spinningActive, setSpinningActive] = useState(false);
-
-  // Instant Practice Jackpot Spin vs Bots State
-  const [practiceWager, setPracticeWager] = useState<number>(5_000_000);
-  const [practiceSpinning, setPracticeSpinning] = useState(false);
-  const [practiceField, setPracticeField] = useState<PracticePotParticipant[]>([]);
-  const [practiceTape, setPracticeTape] = useState<TapeTile[]>([]);
-  const [practiceTapeActive, setPracticeTapeActive] = useState(false);
-  const [practiceResult, setPracticeResult] = useState<{
-    winner: PracticePotParticipant;
-    totalPot: number;
-  } | null>(null);
 
   const clearScheduledTimeouts = () => {
     timeoutsRef.current.forEach((id) => window.clearTimeout(id));
@@ -138,54 +111,6 @@ export function JackpotView({
     const endId = window.setTimeout(() => {
       playWinFanfare();
       onCelebrate?.();
-    }, 3250);
-    timeoutsRef.current.push(endId);
-  };
-
-  const handlePracticeSpin = () => {
-    if (practiceSpinning || practiceWager <= 0 || practiceBank.gems < practiceWager) return;
-    playClick();
-    clearScheduledTimeouts();
-
-    const wagerUsed = practiceWager;
-    const field = buildPracticeJackpotField(user?.username || 'You', wagerUsed);
-    const { winner, totalPot } = drawWeightedJackpotWinner(field);
-
-    const tapeParticipants = field.map((p, idx) => ({
-      uid: p.uid,
-      username: p.username,
-      userId: idx + 1,
-      color: p.color,
-      wagerValue: p.wagerValue,
-    }));
-
-    setPracticeField(field);
-    setPracticeResult(null);
-    setPracticeTape(buildSpinTape(tapeParticipants, winner.uid));
-    setPracticeTapeActive(false);
-    setPracticeSpinning(true);
-
-    window.requestAnimationFrame(() => {
-      window.requestAnimationFrame(() => {
-        setPracticeTapeActive(true);
-      });
-    });
-
-    const ticks = [180, 420, 700, 1020, 1400, 1840, 2320, 2820];
-    ticks.forEach((ms, i) => {
-      const id = window.setTimeout(() => playCoinTick(i), ms);
-      timeoutsRef.current.push(id);
-    });
-
-    const endId = window.setTimeout(() => {
-      setPracticeSpinning(false);
-      setPracticeResult({ winner, totalPot });
-      const payout = winner.isUser ? totalPot : 0;
-      onSettlePractice(wagerUsed, payout);
-      if (winner.isUser) {
-        playWinFanfare();
-        onCelebrate?.();
-      }
     }, 3250);
     timeoutsRef.current.push(endId);
   };
@@ -280,193 +205,25 @@ export function JackpotView({
 
   const latestCompleted = recentRounds[0] || null;
 
-  const practiceTotalPot = useMemo(
-    () => practiceField.reduce((s, p) => s + p.wagerValue, 0),
-    [practiceField]
-  );
-
   return (
     <div className="max-w-5xl mx-auto p-4 sm:p-5 lg:p-6 space-y-5 pb-20 md:pb-8">
-      {/* Instant Practice Jackpot vs Bots */}
-      <section className="vault-card rounded-2xl border-amber-500/35 p-5 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <div className="w-10 h-10 rounded-xl bg-amber-500/15 border border-amber-500/40 flex items-center justify-center">
-              <Bot className="w-5 h-5 text-amber-400" />
-            </div>
-            <div>
-              <h2 className="font-display text-lg font-bold text-white">
-                Instant Practice Jackpot vs Bots
-              </h2>
-              <p className="text-xs text-slate-400">
-                Spin the weighted prize reel against 3 bots with Practice Gems
-              </p>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2.5">
-            <div className="rounded-xl bg-[#080c14] border border-slate-800 px-3.5 py-2 flex items-center gap-2">
-              <GemIcon className="w-4 h-4" />
-              <div className="text-right">
-                <p className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
-                  Practice Bank
-                </p>
-                <p className="font-mono-num text-sm font-bold text-emerald-400">
-                  {formatGems(practiceBank.gems)}
-                </p>
-              </div>
-            </div>
-
-            {practiceBank.gems < REFILL_PRACTICE_THRESHOLD && (
-              <button
-                type="button"
-                onClick={() => {
-                  playClick();
-                  onRefillPractice();
-                }}
-                className="inline-flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold px-3 py-2.5 rounded-xl cursor-pointer"
-              >
-                <RefreshCw className="w-3.5 h-3.5" />
-                <span>Refill {formatGems(DEFAULT_PRACTICE_GEMS)}</span>
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* Practice Odds Bar & Spin Reel */}
-        {practiceField.length > 0 && (
-          <div className="space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-              <div className="flex flex-wrap items-center gap-2">
-                {practiceField.map((p) => {
-                  const pct =
-                    practiceTotalPot > 0 ? ((p.wagerValue / practiceTotalPot) * 100).toFixed(1) : '0';
-                  return (
-                    <span
-                      key={p.uid}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#080c14] border border-slate-800 px-2.5 py-1"
-                    >
-                      <span
-                        className="w-2 h-2 rounded-full"
-                        style={{ backgroundColor: p.color }}
-                      />
-                      <span className="font-semibold text-white">{p.username}</span>
-                      <span className="font-mono-num text-sky-400">{pct}%</span>
-                    </span>
-                  );
-                })}
-              </div>
-              <span className="font-mono-num font-bold text-amber-300">
-                Pot: {formatGems(practiceTotalPot)}
-              </span>
-            </div>
-
-            <div className="relative overflow-hidden rounded-xl bg-[#080c14] border border-slate-800 h-16">
-              <div
-                aria-hidden="true"
-                className="pointer-events-none absolute left-1/2 -translate-x-1/2 inset-y-0 w-0.5 bg-amber-400 shadow-[0_0_12px_#fbbf24] z-20"
-              />
-              <div
-                style={{
-                  transform: practiceTapeActive
-                    ? 'translate3d(-2484px, -50%, 0)'
-                    : 'translate3d(-36px, -50%, 0)',
-                  transition: practiceTapeActive
-                    ? 'transform 3.2s cubic-bezier(0.12, 0.85, 0.16, 1)'
-                    : 'none',
-                }}
-                className="absolute top-1/2 left-1/2 flex items-center gap-2 px-1"
-              >
-                {practiceTape.map((tile, idx) => (
-                  <div
-                    key={`pt-${idx}`}
-                    style={{ borderColor: tile.color }}
-                    className={`w-16 h-12 shrink-0 rounded-lg bg-[#101724] border-2 flex flex-col items-center justify-center p-1 ${
-                      idx === 34 ? 'ring-2 ring-amber-400/70' : ''
-                    }`}
-                  >
-                    <AvatarImage username={tile.username} sizeClass="w-6 h-6" />
-                    <span className="text-[9px] text-slate-200 truncate w-full text-center mt-0.5 font-semibold">
-                      {tile.username}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            {practiceResult && (
-              <div
-                className={`rounded-xl px-4 py-2.5 border text-xs font-bold flex items-center justify-between ${
-                  practiceResult.winner.isUser
-                    ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
-                    : 'bg-rose-500/10 border-rose-500/35 text-rose-300'
-                }`}
-              >
-                <span>
-                  {practiceResult.winner.isUser
-                    ? `You won the ${formatGems(practiceResult.totalPot)} Practice Pot!`
-                    : `${practiceResult.winner.username} drew the winning ticket.`}
-                </span>
-                <span className="font-mono-num">
-                  {practiceResult.winner.isUser
-                    ? `+${formatGems(practiceResult.totalPot - practiceWager)}`
-                    : `-${formatGems(practiceWager)}`}
-                </span>
-              </div>
-            )}
-          </div>
-        )}
-
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-xs text-slate-400 mr-1 font-medium">Practice Entry:</span>
-            {PRESET_POT_WAGERS.map((amt) => (
-              <button
-                key={amt}
-                type="button"
-                disabled={practiceSpinning || practiceBank.gems < amt}
-                onClick={() => {
-                  playClick();
-                  setPracticeWager(amt);
-                }}
-                className={`px-3 py-1.5 rounded-lg text-xs font-mono-num font-bold border transition-colors cursor-pointer disabled:opacity-40 ${
-                  practiceWager === amt
-                    ? 'bg-amber-500/20 border-amber-500 text-amber-300'
-                    : 'bg-[#080c14] border-slate-800 text-slate-300 hover:border-slate-600'
-                }`}
-              >
-                {formatGems(amt)}
-              </button>
-            ))}
-          </div>
-
-          <button
-            type="button"
-            disabled={practiceSpinning || practiceBank.gems < practiceWager}
-            onClick={handlePracticeSpin}
-            className="inline-flex items-center gap-2 bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 disabled:opacity-45 text-slate-950 text-xs sm:text-sm font-bold px-5 py-2.5 rounded-xl shadow-lg shadow-amber-950/40 cursor-pointer"
-          >
-            <Crown className="w-4 h-4" />
-            <span>
-              {practiceSpinning
-                ? 'Drawing Winner...'
-                : `Enter & Spin (${formatGems(practiceWager)})`}
-            </span>
-          </button>
-        </div>
-      </section>
-
       {/* Main Live PvP Jackpot Vault Card */}
-      <div className="vault-card rounded-2xl p-5 sm:p-6 space-y-5">
+      <div className="vault-card rounded-2xl border-amber-500/30 p-5 sm:p-6 space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-3">
             <div className="w-11 h-11 rounded-xl bg-amber-500/15 border border-amber-500/40 flex items-center justify-center shadow-inner">
               <Crown className="w-6 h-6 text-amber-400" />
             </div>
             <div>
-              <h1 className="font-display text-xl font-bold text-white">Live Jackpot Vault</h1>
-              <p className="text-xs text-slate-400">
-                PvP multi-player pot · Deposit PS99 Pets or Gems · Winner takes all
+              <div className="flex items-center gap-2 flex-wrap">
+                <h1 className="font-display text-xl font-bold text-white">Live PvP Jackpot Vault</h1>
+                <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-500/35 text-emerald-300">
+                  <ShieldCheck className="w-3 h-3" />
+                  100% PvP · 5% Tax
+                </span>
+              </div>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Multi-player PvP pot · Deposit PS99 Pets or Gems · Winner takes pot minus 5% event tax
               </p>
             </div>
           </div>
@@ -582,7 +339,7 @@ export function JackpotView({
           )}
         </div>
 
-        {/* Live Animated Winner Reel Tape (triggers on round completion or Replay Draw) */}
+        {/* Live Animated Winner Reel Tape */}
         {spinRound && spinTape.length > 0 && (
           <div className="rounded-xl bg-[#080c14] border border-amber-500/40 p-3.5 space-y-2.5">
             <div className="flex items-center justify-between text-xs">
@@ -637,9 +394,9 @@ export function JackpotView({
           {entries.length === 0 ? (
             <div className="rounded-xl bg-[#080c14] border border-slate-800 p-8 text-center space-y-2">
               <Crown className="w-6 h-6 text-slate-600 mx-auto" />
-              <p className="text-sm font-semibold text-white">Live pot is currently empty</p>
+              <p className="text-sm font-semibold text-white">Live PvP pot is currently empty</p>
               <p className="text-xs text-slate-400">
-                Click <strong className="text-white">Join Pot</strong> with Vault Pets/Gems, or spin the Practice Jackpot above right away.
+                Click <strong className="text-white">Join Pot</strong> with Vault Pets or Gems to open the round for other players.
               </p>
             </div>
           ) : (

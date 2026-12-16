@@ -10,6 +10,8 @@ export type ActivePage =
 
 export type DiceColor = 'Red' | 'Green' | 'Purple' | 'Blue' | 'Gold' | 'Cyan';
 
+export type DiceDuelMode = 'classic' | 'color';
+
 export type CoinSide = 'Ruby' | 'Sapphire';
 
 export type PetRarity = 'Titanic' | 'Huge' | 'Exclusive';
@@ -36,14 +38,19 @@ export interface DuelPlayer {
   gemAmount?: number;
 }
 
+export interface DuelRoundRoll {
+  rollNumber: number;
+  leftValues: [number, number];
+  rightValues: [number, number];
+  rolledColors?: DiceColor[];
+  leftHits?: number;
+  rightHits?: number;
+  winner: 'left' | 'right' | 'tie';
+}
+
 export interface DuelRound {
   roundNumber: number;
-  rolls: Array<{
-    rollNumber: number;
-    leftValues: [number, number];
-    rightValues: [number, number];
-    winner: 'left' | 'right' | 'tie';
-  }>;
+  rolls: DuelRoundRoll[];
   roundWinner: 'left' | 'right';
 }
 
@@ -51,6 +58,7 @@ export interface DiceRoom {
   id: string;
   createdByUid: string;
   status: 'waiting' | 'live' | 'completed';
+  mode?: DiceDuelMode;
   firstTo: number;
   leftScore: number;
   rightScore: number;
@@ -241,4 +249,36 @@ export interface NotificationItem {
   detail: string;
   time: string;
   read: boolean;
+}
+
+export interface TaxDropRecord {
+  id: string;
+  matchType: 'duel' | 'coinflip' | 'jackpot';
+  matchId: string;
+  reportedByUid: string;
+  winnerUid: string;
+  winnerUsername: string;
+  potValue: number;
+  taxGems: number;
+  taxPets: PetItem[];
+  claimed: boolean;
+}
+
+export interface TaxTreasuryHistoryItem {
+  id: string;
+  action: 'take' | 'giveaway' | 'event';
+  summary: string;
+  gemsDelta: number;
+  petsCount: number;
+  createdAtMs: number;
+}
+
+export interface TaxTreasuryState {
+  gems: number;
+  pets: PetItem[];
+  totalTaxGemsCollected: number;
+  totalTaxPetsCollected: number;
+  giveawaysCount: number;
+  eventsCreated: number;
+  history: TaxTreasuryHistoryItem[];
 }

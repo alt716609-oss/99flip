@@ -1,0 +1,489 @@
+import React, { useState } from 'react';
+import { ChevronDown, ChevronUp, Dices, Lock, Play, X } from 'lucide-react';
+import type { DiceColor, DiceRoom, DuelRound } from '../../types';
+import { formatGems } from '../../data/mockData';
+import { playDiceClatter, playLossThud, playWinFanfare } from '../../lib/soundFx';
+import { AvatarImage, GemIcon, PetThumbnail } from '../Icons';
+import { ModalShell } from './ModalShell';
+
+interface DiceMatchModalProps {
+  open: boolean;
+  onClose: () => void;
+  room: DiceRoom | null;
+  currentUid?: string;
+  isOwner: boolean;
+  avatars: Record<number, string>;
+  onUpdateRoom: (updated: DiceRoom) => Promise<void>;
+  onCelebrate?: () => void;
+}
+
+const COLOR_STYLES: Record<DiceColor, string> = {
+  Red: 'bg-rose-500/20 text-rose-300 border-rose-500/40',
+  Green: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40',
+  Purple: 'bg-purple-500/20 text-purple-300 border-purple-500/40',
+  Blue: 'bg-sky-500/20 text-sky-300 border-sky-500/40',
+  Gold: 'bg-amber-500/20 text-amber-300 border-amber-500/40',
+  Cyan: 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40',
+};
+
+const DIE_BG: Record<DiceColor, string> = {
+  Red: 'bg-gradient-to-br from-rose-400 via-rose-600 to-red-800 border-rose-200/50 shadow-rose-950/60',
+  Green: 'bg-gradient-to-br from-emerald-400 via-emerald-600 to-green-800 border-emerald-200/50 shadow-emerald-950/60',
+  Purple: 'bg-gradient-to-br from-purple-400 via-purple-600 to-violet-900 border-purple-200/50 shadow-purple-950/60',
+  Blue: 'bg-gradient-to-br from-sky-400 via-sky-600 to-blue-800 border-sky-200/50 shadow-sky-950/60',
+  Gold: 'bg-gradient-to-br from-amber-300 via-amber-500 to-orange-700 border-amber-100/60 shadow-amber-950/60',
+  Cyan: 'bg-gradient-to-br from-cyan-300 via-cyan-500 to-teal-800 border-cyan-100/50 shadow-cyan-950/60',
+};
+
+// Classic 3x3 pip positions for dice faces 1-6 (indices 0..8)
+const PIP_LAYOUTS: Record<number, number[]> = {
+  1: [4],
+  2: [0, 8],
+  3: [0, 4, 8],
+  4: [0, 2, 6, 8],
+  5: [0, 2, 4, 6, 8],
+  6: [0, 2, 3, 5, 6, 8],
+};
+
+function DiceFace({
+  value,
+  color,
+  rolling,
+  delayMs = 0,
+}: {
+  value: number | null;
+  color: DiceColor;
+  rolling: boolean;
+  delayMs?: number;
+}) {
+  const pips = value && PIP_LAYOUTS[value] ? PIP_LAYOUTS[value] : null;
+
+  return (
+    <div
+      style={rolling && delayMs ? { animationDelay: `${delayMs}ms` } : undefined}
+      className={`relative w-16 h-16 sm:w-20 sm:h-20 rounded-2xl border-2 flex items-center justify-center shadow-xl transition-transform ${DIE_BG[color]} ${
+        rolling ? 'animate-dice-roll' : ''
+      }`}
+    >
+      {/* Top glossy bevel */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-x-1.5 top-1 h-3 rounded-t-xl bg-white/20 blur-[1px]"
+      />
+
+      {pips ? (
+        <div className="grid grid-cols-3 grid-rows-3 gap-1 w-10 h-10 sm:w-12 sm:h-12 p-1">
+          {Array.from({ length: 9 }).map((_, idx) => {
+            const active = pips.includes(idx);
+            return (
+              <span
+                key={idx}
+                className={`rounded-full transition-opacity ${
+                  active
+                    ? 'bg-white shadow-[0_1px_2px_rgba(0,0,0,0.6),0_0_6px_rgba(255,255,255,0.7)]'
+                    : 'opacity-0'
+                }`}
+              />
+            );
+          })}
+        </div>
+      ) : (
+        <Dices className="w-7 h-7 text-white/85 drop-shadow" />
+      )}
+    </div>
+  );
+}
+
+export function DiceMatchModal({
+  open,
+  onClose,
+  room,
+  currentUid,
+  isOwner,
+  avatars,
+  onUpdateRoom,
+  onCelebrate,
+}: DiceMatchModalProps) {
+  const [rolling, setRolling] = useState(false);
+  const [historyExpanded, setHistoryExpanded] = useState(false);
+
+  if (!room) return null;
+
+  const latestRound = room.rounds[room.rounds.length - 1];
+  const latestRoll = latestRound?.rolls[latestRound.rolls.length - 1];
+
+  const totalRolls = room.rounds.reduce((acc, r) => acc + r.rolls.length, 0);
+  const currentRoundNumber =
+    room.status === 'completed'
+      ? room.rounds.length
+      : Math.min(room.firstTo * 2, room.rounds.length + 1);
+
+  const canRoll =
+    Boolean(currentUid) &&
+    (room.leftPlayer.uid === currentUid || room.rightPlayer?.uid === currentUid || isOwner);
+
+  const handleRollRound = () => {
+    if (rolling || room.status === 'completed' || !room.rightPlayer || !canRoll) return;
+    setRolling(true);
+    playDiceClatter();
+
+    window.setTimeout(async () => {
+      const l1 = Math.floor(Math.random() * 6) + 1;
+      const l2 = Math.floor(Math.random() * 6) + 1;
+      const r1 = Math.floor(Math.random() * 6) + 1;
+      const r2 = Math.floor(Math.random() * 6) + 1;
+      const leftSum = l1 + l2;
+      const rightSum = r1 + r2;
+
+      const winner: 'left' | 'right' = leftSum >= rightSum ? 'left' : 'right';
+      const newLeftScore = room.leftScore + (winner === 'left' ? 1 : 0);
+      const newRightScore = room.rightScore + (winner === 'right' ? 1 : 0);
+
+      const newRound: DuelRound = {
+        roundNumber: room.rounds.length + 1,
+        rolls: [
+          {
+            rollNumber: 1,
+            leftValues: [l1, l2],
+            rightValues: [r1, r2],
+            winner,
+          },
+        ],
+        roundWinner: winner,
+      };
+
+      const completed = newLeftScore >= room.firstTo || newRightScore >= room.firstTo;
+
+      try {
+        await onUpdateRoom({
+          ...room,
+          leftScore: newLeftScore,
+          rightScore: newRightScore,
+          status: completed ? 'completed' : 'live',
+          rounds: [...room.rounds, newRound],
+        });
+        if (completed) {
+          const userWon =
+            (winner === 'left' && room.leftPlayer.uid === currentUid) ||
+            (winner === 'right' && room.rightPlayer?.uid === currentUid);
+          if (userWon) {
+            playWinFanfare();
+            onCelebrate?.();
+          } else {
+            playLossThud();
+          }
+        }
+      } finally {
+        setRolling(false);
+      }
+    }, 620);
+  };
+
+  const leftColors = room.leftPlayer.colors;
+  const rightColors: [DiceColor, DiceColor] = room.rightPlayer?.colors || ['Purple', 'Blue'];
+
+  return (
+    <ModalShell open={open} onClose={onClose} maxWidthClass="max-w-3xl">
+      <div className="p-6 space-y-5 relative">
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Close match modal"
+          className="absolute right-4 top-4 w-8 h-8 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-slate-300 hover:text-white flex items-center justify-center cursor-pointer"
+        >
+          <X className="w-4 h-4" />
+        </button>
+
+        {/* Top 4 3D Pip Dice Slots + Scoreboard */}
+        <div className="pt-2 flex flex-col items-center">
+          <div className="flex items-center gap-2.5 sm:gap-4">
+            <DiceFace
+              value={latestRoll ? latestRoll.leftValues[0] : null}
+              color={leftColors[0]}
+              rolling={rolling}
+              delayMs={0}
+            />
+            <DiceFace
+              value={latestRoll ? latestRoll.leftValues[1] : null}
+              color={leftColors[1]}
+              rolling={rolling}
+              delayMs={70}
+            />
+            <div className="px-1 text-xs font-extrabold text-slate-500 font-display">VS</div>
+            <DiceFace
+              value={latestRoll ? latestRoll.rightValues[0] : null}
+              color={rightColors[0]}
+              rolling={rolling}
+              delayMs={120}
+            />
+            <DiceFace
+              value={latestRoll ? latestRoll.rightValues[1] : null}
+              color={rightColors[1]}
+              rolling={rolling}
+              delayMs={180}
+            />
+          </div>
+
+          {latestRoll && (
+            <div className="flex items-center gap-6 mt-3 text-xs font-mono-num text-slate-400">
+              <span>
+                Left Sum:{' '}
+                <strong className="text-white">
+                  {latestRoll.leftValues[0] + latestRoll.leftValues[1]}
+                </strong>
+              </span>
+              <span>
+                Right Sum:{' '}
+                <strong className="text-white">
+                  {latestRoll.rightValues[0] + latestRoll.rightValues[1]}
+                </strong>
+              </span>
+            </div>
+          )}
+
+          <p className="text-[11px] font-bold tracking-wider text-slate-400 mt-3">
+            FIRST TO {room.firstTo} · ROUND {currentRoundNumber}
+          </p>
+
+          <div className="flex items-center gap-4 mt-1 font-mono-num text-3xl font-extrabold text-white">
+            <span className={room.leftScore > room.rightScore ? 'text-emerald-400' : ''}>
+              {room.leftScore}
+            </span>
+            <span className="text-slate-600">-</span>
+            <span className={room.rightScore > room.leftScore ? 'text-emerald-400' : ''}>
+              {room.rightScore}
+            </span>
+          </div>
+        </div>
+
+        {/* Left & Right Players Banner */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 items-center gap-4 bg-[#080c14] border border-slate-800 rounded-2xl p-4">
+          <div className="flex items-center gap-3">
+            <AvatarImage
+              src={room.leftPlayer.avatarUrl || avatars[room.leftPlayer.userId]}
+              username={room.leftPlayer.username}
+              sizeClass="w-12 h-12"
+            />
+            <div className="min-w-0">
+              <p className="text-sm font-bold text-white truncate">{room.leftPlayer.username}</p>
+              <div className="flex items-center gap-1.5 mt-1">
+                {leftColors.map((c) => (
+                  <span
+                    key={c}
+                    className={`text-[10px] font-semibold px-2 py-0.5 rounded border ${COLOR_STYLES[c]}`}
+                  >
+                    {c}
+                  </span>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-col items-center justify-center">
+            {room.status === 'completed' ? (
+              <span className="text-xs font-bold text-emerald-400 uppercase tracking-wider text-center">
+                {room.leftScore >= room.firstTo
+                  ? `${room.leftPlayer.username} Won!`
+                  : `${room.rightPlayer?.username} Won!`}
+              </span>
+            ) : room.rightPlayer ? (
+              canRoll ? (
+                <button
+                  type="button"
+                  onClick={handleRollRound}
+                  disabled={rolling}
+                  className="inline-flex items-center gap-2 bg-gradient-to-r from-rose-600 to-rose-500 hover:from-rose-500 hover:to-rose-400 disabled:opacity-60 text-white text-xs font-semibold px-4 py-2.5 rounded-xl transition-all cursor-pointer shadow-lg shadow-rose-950/50"
+                >
+                  <Play className="w-3.5 h-3.5" />
+                  <span>{rolling ? 'Rolling...' : 'Roll Next Round'}</span>
+                </button>
+              ) : (
+                <span className="text-xs text-sky-400 font-semibold">Live Match in Progress</span>
+              )
+            ) : (
+              <span className="text-xs text-slate-400">Waiting for opponent...</span>
+            )}
+          </div>
+
+          <div className="flex items-center sm:justify-end gap-3">
+            <div className="min-w-0 sm:text-right">
+              <p className="text-sm font-bold text-white truncate">
+                {room.rightPlayer ? room.rightPlayer.username : 'Open Seat'}
+              </p>
+              <div className="flex items-center sm:justify-end gap-1.5 mt-1">
+                {rightColors.map((c) => (
+                  <span
+                    key={c}
+                    className={`text-[10px] font-semibold px-2 py-0.5 rounded border ${COLOR_STYLES[c]}`}
+                  >
+                    {c}
+                  </span>
+                ))}
+              </div>
+            </div>
+            {room.rightPlayer ? (
+              <AvatarImage
+                src={room.rightPlayer.avatarUrl || avatars[room.rightPlayer.userId]}
+                username={room.rightPlayer.username}
+                sizeClass="w-12 h-12"
+              />
+            ) : (
+              <div className="w-12 h-12 rounded-lg bg-slate-800 border border-dashed border-slate-700 flex items-center justify-center text-slate-500 font-bold">
+                ?
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Round History */}
+        <div className="rounded-xl bg-[#080c14] border border-slate-800 overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setHistoryExpanded((s) => !s)}
+            className="w-full px-4 py-2.5 flex items-center justify-between text-xs font-semibold text-slate-300 hover:bg-slate-800/40 cursor-pointer"
+          >
+            <span className="font-mono-num">
+              ROUND HISTORY · {room.rounds.length} ROUNDS · {totalRolls} ROLLS
+            </span>
+            {historyExpanded ? (
+              <ChevronUp className="w-4 h-4 text-slate-400" />
+            ) : (
+              <ChevronDown className="w-4 h-4 text-slate-400" />
+            )}
+          </button>
+
+          <div className="px-4 py-2.5 border-t border-slate-800/70 text-xs text-slate-400">
+            {room.rounds.length === 0 ? (
+              <p className="text-center py-1">Waiting for first roll</p>
+            ) : historyExpanded ? (
+              <div className="space-y-1.5">
+                {room.rounds.map((rd) => {
+                  const r = rd.rolls[0];
+                  return (
+                    <div
+                      key={rd.roundNumber}
+                      className="flex items-center justify-between font-mono-num text-[11px] py-1 border-b border-slate-800/50 last:border-0"
+                    >
+                      <span>Round {rd.roundNumber}</span>
+                      <span>
+                        [{r.leftValues.join('+')}] vs [{r.rightValues.join('+')}]
+                      </span>
+                      <span
+                        className={
+                          rd.roundWinner === 'left' ? 'text-rose-400' : 'text-sky-400'
+                        }
+                      >
+                        {rd.roundWinner === 'left'
+                          ? room.leftPlayer.username
+                          : room.rightPlayer?.username}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <p className="text-center font-mono-num">
+                Last roll: [{latestRoll?.leftValues.join('+')}] vs [{latestRoll?.rightValues.join('+')}]
+              </p>
+            )}
+          </div>
+        </div>
+
+        {/* Seed Commitment Bar */}
+        <div className="px-3.5 py-2.5 rounded-xl bg-[#080c14] border border-slate-800 flex items-center justify-between gap-3 text-[11px]">
+          <div className="flex items-center gap-2 min-w-0">
+            <Lock className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+            <span className="text-slate-400 shrink-0">Seed commitment:</span>
+            <span className="font-mono-num text-slate-300 truncate">{room.seedCommitment}</span>
+          </div>
+          <span className="text-emerald-400 font-semibold shrink-0">Locked</span>
+        </div>
+
+        {/* Bottom 2-Column Wager Showcase */}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div className="rounded-xl bg-[#080c14] border border-slate-800 p-3.5 space-y-2.5">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-slate-300">
+                {room.leftPlayer.username}&apos;s wager
+              </span>
+              <div className="flex items-center gap-1 font-mono-num text-xs font-bold text-white">
+                <GemIcon className="w-3.5 h-3.5" />
+                <span>{formatGems(room.leftPlayer.wagerValue)}</span>
+              </div>
+            </div>
+            <div className="space-y-2">
+              {room.leftPlayer.pets.map((pet, i) => (
+                <div
+                  key={`lw-${i}`}
+                  className="flex items-center justify-between bg-[#101724] rounded-lg px-2.5 py-2 border border-slate-800/80"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <PetThumbnail pet={pet} sizeClass="w-8 h-8" />
+                    <span className="text-xs font-semibold text-white truncate">{pet.name}</span>
+                  </div>
+                  <span className="font-mono-num text-xs font-bold text-sky-400 shrink-0">
+                    {formatGems(pet.value)}
+                  </span>
+                </div>
+              ))}
+              {(room.leftPlayer.gemAmount ?? (room.leftPlayer.pets.length === 0 ? room.leftPlayer.wagerValue : 0)) > 0 && (
+                <div className="flex items-center justify-between bg-[#101724] rounded-lg px-2.5 py-2 border border-slate-800/80 text-xs text-slate-300">
+                  <span>Gems Wager</span>
+                  <span className="font-mono-num font-bold text-sky-400">
+                    {formatGems(
+                      room.leftPlayer.gemAmount ??
+                        (room.leftPlayer.pets.length === 0 ? room.leftPlayer.wagerValue : 0)
+                    )}
+                  </span>
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="rounded-xl bg-[#080c14] border border-slate-800 p-3.5 space-y-2.5">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-slate-300">
+                {room.rightPlayer ? `${room.rightPlayer.username}'s wager` : 'Opponent wager'}
+              </span>
+              <div className="flex items-center gap-1 font-mono-num text-xs font-bold text-white">
+                <GemIcon className="w-3.5 h-3.5" />
+                <span>{formatGems(room.rightPlayer?.wagerValue || 0)}</span>
+              </div>
+            </div>
+            {room.rightPlayer ? (
+              <div className="space-y-2">
+                {room.rightPlayer.pets.map((pet, i) => (
+                  <div
+                    key={`rw-${i}`}
+                    className="flex items-center justify-between bg-[#101724] rounded-lg px-2.5 py-2 border border-slate-800/80"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <PetThumbnail pet={pet} sizeClass="w-8 h-8" />
+                      <span className="text-xs font-semibold text-white truncate">{pet.name}</span>
+                    </div>
+                    <span className="font-mono-num text-xs font-bold text-sky-400 shrink-0">
+                      {formatGems(pet.value)}
+                    </span>
+                  </div>
+                ))}
+                {(room.rightPlayer.gemAmount ?? (room.rightPlayer.pets.length === 0 ? room.rightPlayer.wagerValue : 0)) > 0 && (
+                  <div className="flex items-center justify-between bg-[#101724] rounded-lg px-2.5 py-2 border border-slate-800/80 text-xs text-slate-300">
+                    <span>Gems Wager</span>
+                    <span className="font-mono-num font-bold text-sky-400">
+                      {formatGems(
+                        room.rightPlayer.gemAmount ??
+                          (room.rightPlayer.pets.length === 0 ? room.rightPlayer.wagerValue : 0)
+                      )}
+                    </span>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <p className="text-xs text-slate-500 py-3 text-center">Waiting for challenger</p>
+            )}
+          </div>
+        </div>
+      </div>
+    </ModalShell>
+  );
+}

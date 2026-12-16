@@ -1,0 +1,259 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-display: 'Outfit', system-ui, sans-serif;
+    --font-sans: 'Plus Jakarta Sans', system-ui, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+  }
+
+  html,
+  body {
+    font-family: var(--font-sans);
+    background-color: #080c14;
+    color: #f1f5f9;
+  }
+
+  h1,
+  h2,
+  h3,
+  .font-display {
+    font-family: var(--font-display);
+  }
+
+  .font-mono-num {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Smooth slim scrollbars matching upgraded dark PS99Flip theme */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #1e293b;
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #334155;
+}
+
+/* Vault glassmorphic surfaces & interactive hover lift */
+.vault-card {
+  background: linear-gradient(165deg, rgba(19, 28, 44, 0.94) 0%, rgba(12, 18, 30, 0.97) 100%);
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  box-shadow: 0 10px 30px -12px rgba(2, 6, 23, 0.75), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+
+.vault-card-interactive {
+  position: relative;
+  overflow: hidden;
+  transition: transform 200ms cubic-bezier(0.16, 1, 0.3, 1), border-color 200ms ease, box-shadow 200ms ease;
+}
+
+.vault-card-interactive::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(115deg, transparent 35%, rgba(255, 255, 255, 0.06) 50%, transparent 65%);
+  transform: translateX(-110%);
+  transition: transform 550ms cubic-bezier(0.16, 1, 0.3, 1);
+  pointer-events: none;
+}
+
+.vault-card-interactive:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 18px 36px -14px rgba(2, 6, 23, 0.9), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+.vault-card-interactive:hover::after {
+  transform: translateX(110%);
+}
+
+@keyframes modalEnter {
+  from {
+    opacity: 0;
+    transform: scale(0.96) translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes backdropEnter {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes heroSheenSweep {
+  0% {
+    transform: translateX(-120%) skewX(-18deg);
+  }
+  35%, 100% {
+    transform: translateX(220%) skewX(-18deg);
+  }
+}
+
+@keyframes bulbTwinkle {
+  0%, 100% {
+    opacity: 0.45;
+    transform: scale(0.92);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.18);
+  }
+}
+
+@keyframes diceTumble {
+  0% {
+    transform: perspective(400px) rotateX(0deg) rotateY(0deg) scale(1);
+  }
+  25% {
+    transform: perspective(400px) rotateX(22deg) rotateY(-18deg) scale(1.08);
+  }
+  50% {
+    transform: perspective(400px) rotateX(-16deg) rotateY(22deg) scale(0.96);
+  }
+  75% {
+    transform: perspective(400px) rotateX(12deg) rotateY(-10deg) scale(1.04);
+  }
+  100% {
+    transform: perspective(400px) rotateX(0deg) rotateY(0deg) scale(1);
+  }
+}
+
+@keyframes coinFlipRuby {
+  0% {
+    transform: perspective(800px) rotateY(0deg) scale(1);
+  }
+  35% {
+    transform: perspective(800px) rotateY(720deg) scale(1.18);
+  }
+  75% {
+    transform: perspective(800px) rotateY(1620deg) scale(1.08);
+  }
+  100% {
+    transform: perspective(800px) rotateY(2160deg) scale(1);
+  }
+}
+
+@keyframes coinFlipSapphire {
+  0% {
+    transform: perspective(800px) rotateY(0deg) scale(1);
+  }
+  35% {
+    transform: perspective(800px) rotateY(720deg) scale(1.18);
+  }
+  75% {
+    transform: perspective(800px) rotateY(1620deg) scale(1.08);
+  }
+  100% {
+    transform: perspective(800px) rotateY(1980deg) scale(1);
+  }
+}
+
+@keyframes potShimmer {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(200%);
+  }
+}
+
+.preserve-3d {
+  transform-style: preserve-3d;
+}
+
+.backface-hidden {
+  backface-visibility: hidden;
+}
+
+.animate-modal-enter {
+  animation: modalEnter 180ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-backdrop-enter {
+  animation: backdropEnter 160ms ease-out forwards;
+}
+
+.animate-dice-roll {
+  animation: diceTumble 420ms cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+.animate-coin-ruby {
+  animation: coinFlipRuby 2.4s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-coin-sapphire {
+  animation: coinFlipSapphire 2.4s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-hero-sheen {
+  animation: heroSheenSweep 7.5s ease-in-out infinite;
+}
+
+.animate-bulb-twinkle {
+  animation: bulbTwinkle 2.4s ease-in-out infinite;
+}
+
+.animate-pot-shimmer {
+  animation: potShimmer 2.6s linear infinite;
+}
+
+@keyframes marqueeScroll {
+  0% {
+    transform: translateX(0);
+  }
+  100% {
+    transform: translateX(-50%);
+  }
+}
+
+.animate-marquee {
+  animation: marqueeScroll 32s linear infinite;
+}
+
+.animate-marquee:hover {
+  animation-play-state: paused;
+}
+
+.arena-prism-line {
+  background: linear-gradient(90deg, rgba(244, 63, 94, 0.55), rgba(56, 189, 248, 0.75), rgba(245, 158, 11, 0.55));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-modal-enter,
+  .animate-backdrop-enter,
+  .animate-dice-roll,
+  .animate-coin-ruby,
+  .animate-coin-sapphire,
+  .animate-hero-sheen,
+  .animate-bulb-twinkle,
+  .animate-pot-shimmer,
+  .animate-marquee {
+    animation: none;
+  }
+
+  .vault-card-interactive,
+  .vault-card-interactive::after {
+    transition: none;
+    transform: none;
+  }
+}
